@@ -124,6 +124,8 @@ lights up the whole page. `result.shift` says how much of the diff is that:
   hidden: [{ x: 0, y: 120, width: 200, height: 270 }],
   // Pixels of the mask in `hidden`.
   shiftedPixels: 20537,
+  // The two images lined up, when they can be: see below.
+  alignment: { height: 390, base: [/* … */], head: [/* … */], mask: {/* … */} },
 }
 ```
 
@@ -159,6 +161,48 @@ gains or loses when its content moves are movement too, not a change. A new
 line of text, or a bar of another colour, differs from the rows around it and
 still shows.
 
+#### Lining the images up
+
+Side by side, two screenshots of a page that gained a paragraph are hard to
+compare: everything below it sits a paragraph lower on one side.
+`shift.alignment` lines them up as the split view of a text diff lines up two
+files, by cutting each image where the other has rows it lacks:
+
+```ts
+{
+  // Rows of the aligned view.
+  height: 390,
+  // Where the rows of each image go. Between two runs the image is left
+  // blank: the base has nothing to show in front of the 30 new rows.
+  base: [
+    { sourceY: 0, y: 0, height: 90 },
+    { sourceY: 90, y: 120, height: 270 },
+  ],
+  head: [{ sourceY: 0, y: 0, height: 390 }],
+  // The pixels that differ between the rows as they are paired, as a PNG
+  // 390 rows tall: written to `alignedOutput`, or returned in `data`.
+  mask: { path: "aligned.png" /* … */ },
+}
+```
+
+Between two blocks that moved, the image with fewer rows is left blank for the
+difference, in front of the first rows the other is alone to have. Content
+replaced by taller content is paired from the top, and the blank comes after
+it.
+
+A cut spans the whole width, and a block only speaks for its own columns. So
+the pairing is checked pixel by pixel: every pixel of a row that faces another
+row than its own must be content that moved by that distance, a change the
+report already holds, or the same within the threshold. A navigation column
+that stayed put beside the page, two columns pushed by different amounts,
+blocks that swapped: no cut lines those up, and there is no `alignment`.
+
+The mask is computed again for the rows as they are paired, with the same
+threshold and noise detection as the diff's own, and what `segments` found to
+be movement is left out. Rows facing a blank have nothing to differ from: the
+blank says they are new, or gone. It costs a second scan of the rows that
+moved; `alignment: false` skips it.
+
 `cargo run --release -p iris --example shifts -- DIR` reports, for pairs of
 `NAME.base.png` and `NAME.head.png` in `DIR`, how much of each diff movement
 explains.
@@ -173,18 +217,20 @@ fingerprintDiff(png): Promise<string>
 `base`, `head` and `png` are file paths or buffers. PNG, JPEG and WebP are
 decoded, told apart by their signature.
 
-| option         | default     |                                                                   |
-| -------------- | ----------- | ----------------------------------------------------------------- |
-| `threshold`    | `0.5`       | sensitivity, 0 (strict) to 1; scales the built-in tiers           |
-| `tiers`        |             | `{ threshold, minScore?, maxIgnoredPixels? }[]`, up to 8          |
-| `antialiasing` | `"classic"` | `"classic"`, `"subpixel"`, or `false`                             |
-| `exactScore`   | `false`     | see below                                                         |
-| `fingerprint`  | `true`      |                                                                   |
-| `shifts`       | `true`      |                                                                   |
-| `minShiftRows` | `4`         | fewest rows of content that must move together                    |
-| `maxPixels`    |             | reject canvases over this size, before decoding                   |
-| `threads`      | up to 4     | for the scan, above a megapixel; the result does not depend on it |
-| `output`       |             | write the mask there instead of returning it in `mask.data`       |
+| option          | default     |                                                                   |
+| --------------- | ----------- | ----------------------------------------------------------------- |
+| `threshold`     | `0.5`       | sensitivity, 0 (strict) to 1; scales the built-in tiers           |
+| `tiers`         |             | `{ threshold, minScore?, maxIgnoredPixels? }[]`, up to 8          |
+| `antialiasing`  | `"classic"` | `"classic"`, `"subpixel"`, or `false`                             |
+| `exactScore`    | `false`     | see below                                                         |
+| `fingerprint`   | `true`      |                                                                   |
+| `alignment`     | `true`      | Line up the images of a shift, in `shift.alignment`.              |
+| `alignedOutput` |             | Where to write the mask of the alignment, as a PNG.               |
+| `shifts`        | `true`      |                                                                   |
+| `minShiftRows`  | `4`         | fewest rows of content that must move together                    |
+| `maxPixels`     |             | reject canvases over this size, before decoding                   |
+| `threads`       | up to 4     | for the scan, above a megapixel; the result does not depend on it |
+| `output`        |             | write the mask there instead of returning it in `mask.data`       |
 
 The mask is a 1-bit PNG, opaque red on transparent, the size of the larger
 width and the larger height. `mask.sha256` is the hash of the file.

@@ -1,3 +1,4 @@
+use crate::align;
 use crate::antialias::Noise;
 use crate::delta::{color_delta, max_delta};
 use crate::error::{Error, Result};
@@ -152,6 +153,12 @@ fn scan_rows(
     raw_rows,
     raw_columns,
   }
+}
+
+/// Set, in the packed rows `plane`, the pixels over `max_delta` between the
+/// first rows of two views, as many as `plane` holds.
+pub(crate) fn scan_plane(base: View, head: View, plane: &mut [u8], max_delta: i64, noise: Noise) {
+  scan_rows(base, head, 0, &mut [plane], &[max_delta], noise);
 }
 
 /// Images under this many pixels are scanned on the calling thread: starting
@@ -386,7 +393,7 @@ pub fn compare(base: &Image, head: &Image, options: &Options) -> Result<Comparis
   }
   if options.shifts {
     if let Some(raw_rows) = scan.raw_rows {
-      comparison.shift = shift::detect(&shift::Input {
+      let input = shift::Input {
         base: base_view,
         head: head_view,
         raw_rows,
@@ -396,7 +403,11 @@ pub fn compare(base: &Image, head: &Image, options: &Options) -> Result<Comparis
         edge_delta: max_deltas[max_deltas.len() - 1],
         noise,
         min_rows: options.min_shift_rows as usize,
-      });
+      };
+      comparison.shift = shift::detect(&input);
+      if let (Some(report), true) = (&mut comparison.shift, options.alignment) {
+        report.alignment = align::align(&input, report);
+      }
     }
   }
   comparison.mask = Some(mask);

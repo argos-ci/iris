@@ -3,8 +3,8 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use iris::{
-  compare_buffers, compare_files, fingerprint_png, Antialiasing, Comparison, Mask, Options, Rect,
-  Tier,
+  compare_buffers, compare_files, fingerprint_png, AlignedRows, Antialiasing, Comparison, Mask,
+  Options, Rect, Tier,
 };
 use napi::bindgen_prelude::{Buffer, Either, Object, ToNapiValue};
 use napi::Env;
@@ -55,6 +55,9 @@ pub struct JsDiffOptions {
   /// rows of plain background, which fit anywhere, do not count. Defaults
   /// to 4.
   pub min_shift_rows: Option<u32>,
+  /// Line up the two images of a shift, in `shift.alignment`, and compute
+  /// the mask of the rows as they are paired. Defaults to true.
+  pub alignment: Option<bool>,
   /// Refuse to compare when the larger width times the larger height exceeds
   /// this many pixels. Checked from the image headers, before anything is
   /// decoded. A comparison holds both images, 4 bytes a pixel each, and a
@@ -66,11 +69,21 @@ pub struct JsDiffOptions {
   /// Where to write the mask, as a PNG, when the images differ. Without it
   /// the PNG is returned in `mask.data`.
   pub output: Option<String>,
+  /// Where to write the mask of a shift's alignment, as a PNG. Without it
+  /// the PNG is returned in `shift.alignment.mask.data`.
+  pub aligned_output: Option<String>,
 }
 
-fn build_options(js: Option<JsDiffOptions>) -> napi::Result<(Options, Option<String>)> {
+/// Where to write the masks, when they are not returned.
+#[derive(Default)]
+struct Outputs {
+  mask: Option<String>,
+  aligned_mask: Option<String>,
+}
+
+fn build_options(js: Option<JsDiffOptions>) -> napi::Result<(Options, Outputs)> {
   let Some(js) = js else {
-    return Ok((Options::default(), None));
+    return Ok((Options::default(), Outputs::default()));
   };
 
   let mut options = Options::sensitivity(js.threshold.unwrap_or(0.5));
@@ -114,10 +127,17 @@ fn build_options(js: Option<JsDiffOptions>) -> napi::Result<(Options, Option<Str
   if let Some(min_shift_rows) = js.min_shift_rows {
     options.min_shift_rows = min_shift_rows;
   }
+  if let Some(alignment) = js.alignment {
+    options.alignment = alignment;
+  }
   if let Some(max_pixels) = js.max_pixels {
     options.max_pixels = Some(max_pixels.max(0.0) as u64);
   }
-  Ok((options, js.output))
+  let outputs = Outputs {
+    mask: js.output,
+    aligned_mask: js.aligned_output,
+  };
+  Ok((options, outputs))
 }
 
 /* ---------------------------------- result --------------------------------- */
@@ -166,6 +186,43 @@ pub struct JsMask {
   pub bounds: JsRect,
 }
 
+/// Consecutive rows of an image, and where they start in the aligned view.
+#[napi(object, js_name = "AlignedRows")]
+pub struct JsAlignedRows {
+  /// First of the rows in the image.
+  pub source_y: u32,
+  /// First of the rows in the aligned view.
+  pub y: u32,
+  pub height: u32,
+}
+
+impl From<AlignedRows> for JsAlignedRows {
+  fn from(rows: AlignedRows) -> Self {
+    Self {
+      source_y: rows.source_y,
+      y: rows.y,
+      height: rows.height,
+    }
+  }
+}
+
+/// The two images of a shift lined up, as the split view of a text diff
+/// lines up two files: each image is cut where the other has rows it lacks,
+/// and left blank there.
+#[napi(object, js_name = "ShiftAlignment")]
+pub struct JsShiftAlignment {
+  /// Rows of the aligned view.
+  pub height: u32,
+  /// The rows of each image, top to bottom. Rows of the view an image does
+  /// not fill are blank.
+  pub base: Vec<JsAlignedRows>,
+  pub head: Vec<JsAlignedRows>,
+  /// The pixels that differ between the rows as they are paired, movement
+  /// left out: as wide as the diff's mask, `height` rows tall. Rows facing
+  /// a blank hold none, and `bounds` is empty when no row does.
+  pub mask: JsMask,
+}
+
 /// A block of rows found elsewhere in the head image.
 #[napi(object, js_name = "ShiftSegment")]
 pub struct JsShiftSegment {
@@ -195,6 +252,11 @@ pub struct JsShift {
   pub hidden: Vec<JsRect>,
   /// Pixels of the mask in `hidden`.
   pub shifted_pixels: f64,
+  /// The two images lined up, when cutting them across their whole width
+  /// puts everything that moved side by side. A column that stayed put
+  /// beside content that moved, or columns pushed by different amounts,
+  /// leave none.
+  pub alignment: Option<JsShiftAlignment>,
 }
 
 #[napi(object, js_name = "DiffResult")]
@@ -221,33 +283,64 @@ pub struct JsDiffResult {
   pub shift: Option<JsShift>,
 }
 
-/// A comparison with its mask already encoded, ready to cross into JavaScript.
+/// A mask encoded as a PNG, ready to cross into JavaScript.
+struct Encoded {
+  png: Vec<u8>,
+  sha256: String,
+  /// Where the PNG was written, when it was.
+  path: Option<String>,
+  bounds: Rect,
+}
+
+impl Encoded {
+  /// Encode `mask`, and write it to `path` when there is one.
+  fn new(mask: &Mask, path: Option<String>) -> napi::Result<Self> {
+    let png = mask.to_png().map_err(to_napi)?;
+    if let Some(path) = &path {
+      std::fs::write(path, &png)
+        .map_err(|error| napi::Error::from_reason(format!("{path}: {error}")))?;
+    }
+    Ok(Self {
+      sha256: hex(&Sha256::digest(&png)),
+      png,
+      path,
+      bounds: mask.bounds().unwrap_or(Rect {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+      }),
+    })
+  }
+}
+
+impl From<Encoded> for JsMask {
+  fn from(encoded: Encoded) -> Self {
+    Self {
+      byte_length: encoded.png.len() as u32,
+      data: encoded.path.is_none().then(|| encoded.png.into()),
+      path: encoded.path,
+      sha256: encoded.sha256,
+      bounds: encoded.bounds.into(),
+    }
+  }
+}
+
+/// A comparison with its masks already encoded, ready to cross into
+/// JavaScript.
 pub struct Outcome {
   comparison: Comparison,
-  png: Option<Vec<u8>>,
-  sha256: Option<String>,
-  output: Option<String>,
+  mask: Option<Encoded>,
+  aligned_mask: Option<Encoded>,
 }
 
 fn into_js(outcome: Outcome) -> JsDiffResult {
   let Outcome {
     comparison,
-    png,
-    sha256,
-    output,
+    mask,
+    aligned_mask,
   } = outcome;
-
-  let bounds = comparison.mask.as_ref().and_then(Mask::bounds);
-  let mask = match (png, sha256, bounds) {
-    (Some(png), Some(sha256), Some(bounds)) => Some(JsMask {
-      byte_length: png.len() as u32,
-      data: output.is_none().then(|| png.into()),
-      path: output,
-      sha256,
-      bounds: bounds.into(),
-    }),
-    _ => None,
-  };
+  let mask = mask.map(JsMask::from);
 
   JsDiffResult {
     score: comparison.score,
@@ -286,6 +379,15 @@ fn into_js(outcome: Outcome) -> JsDiffResult {
       removed: shift.removed.into_iter().map(JsRect::from).collect(),
       hidden: shift.hidden.into_iter().map(JsRect::from).collect(),
       shifted_pixels: shift.shifted_pixels as f64,
+      alignment: shift
+        .alignment
+        .zip(aligned_mask)
+        .map(|(alignment, mask)| JsShiftAlignment {
+          height: alignment.height,
+          base: alignment.base.into_iter().map(Into::into).collect(),
+          head: alignment.head.into_iter().map(Into::into).collect(),
+          mask: mask.into(),
+        }),
     }),
   }
 }
@@ -365,30 +467,31 @@ where
 }
 
 fn run_diff(base: Input, head: Input, options: Option<JsDiffOptions>) -> napi::Result<Outcome> {
-  let (options, output) = build_options(options)?;
+  let (options, outputs) = build_options(options)?;
   let comparison = match (&base, &head) {
     (Input::Path(base), Input::Path(head)) => compare_files(base, head, &options),
     (base, head) => compare_buffers(&base.read()?, &head.read()?, &options),
   }
   .map_err(to_napi)?;
 
-  let png = comparison
+  // An empty mask is no mask: the images do not differ.
+  let mask = comparison
     .mask
     .as_ref()
-    .map(Mask::to_png)
-    .transpose()
-    .map_err(to_napi)?;
-  let sha256 = png.as_ref().map(|png| hex(&Sha256::digest(png)));
-  if let (Some(png), Some(path)) = (&png, &output) {
-    std::fs::write(path, png)
-      .map_err(|error| napi::Error::from_reason(format!("{path}: {error}")))?;
-  }
+    .filter(|mask| mask.bounds().is_some())
+    .map(|mask| Encoded::new(mask, outputs.mask))
+    .transpose()?;
+  let aligned_mask = comparison
+    .shift
+    .as_ref()
+    .and_then(|shift| shift.alignment.as_ref())
+    .map(|alignment| Encoded::new(&alignment.mask, outputs.aligned_mask))
+    .transpose()?;
 
   Ok(Outcome {
     comparison,
-    png,
-    sha256,
-    output,
+    mask,
+    aligned_mask,
   })
 }
 

@@ -19,6 +19,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod align;
 mod antialias;
 mod compare;
 mod delta;
@@ -33,6 +34,7 @@ mod view;
 
 use std::path::Path;
 
+pub use align::{AlignedRows, Alignment};
 pub use compare::{compare, Comparison, TierResult};
 pub use error::{Error, Result};
 pub use fingerprint::EMPTY_FINGERPRINT;

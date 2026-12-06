@@ -1,0 +1,570 @@
+//! Lining up the two images of a layout shift, as the split view of a text
+//! diff lines up two files: each image is cut where the other has rows it
+//! lacks and left blank there, so that content that moved sits side by side.
+//!
+//! The cuts come from the blocks the shift detection found: between two
+//! blocks, the image with fewer rows is left blank for the difference. A cut
+//! spans the whole width though, and a block only speaks for its own columns,
+//! so the pairing is then checked row by row: every pixel of a row that
+//! faces another row than its own must be content that moved by that much, a
+//! change the report already holds, or the same within the mask's threshold.
+//! A sidebar that stayed put while the page beside it moved, two columns
+//! pushed by different amounts, blocks that swapped: no cut lines those up,
+//! and there is no alignment.
+//!
+//! The mask is then computed again for the rows as they are paired, without
+//! what the shift detection found to be movement. Rows left facing a blank
+//! have nothing to differ from: the blank says they are new, or gone.
+
+use crate::compare::scan_plane;
+use crate::mask::{Mask, Rect};
+use crate::shift::{matches, Input, ShiftReport};
+use crate::view::View;
+
+/// Consecutive rows of an image, and where they start in the aligned view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlignedRows {
+  /// First of the rows in the image.
+  pub source_y: u32,
+  /// First of the rows in the aligned view.
+  pub y: u32,
+  pub height: u32,
+}
+
+/// The two images of a shift, lined up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alignment {
+  /// Rows of the aligned view.
+  pub height: u32,
+  /// The rows of each image, top to bottom. Rows of the view an image does
+  /// not fill are blank: the other image has content there it lacks.
+  pub base: Vec<AlignedRows>,
+  pub head: Vec<AlignedRows>,
+  /// The pixels that differ between the rows as they are paired, movement
+  /// left out: as wide as the comparison's mask, `height` rows tall. Empty
+  /// over the rows that face a blank.
+  pub mask: Mask,
+}
+
+/// Rows of the aligned view: those of both images, or of one facing a
+/// blank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Piece {
+  /// First row in the aligned view.
+  y: usize,
+  /// First row in each image, `None` for a blank.
+  base: Option<usize>,
+  head: Option<usize>,
+  rows: usize,
+}
+
+impl Piece {
+  /// The rows of both images the piece pairs, when it pairs any.
+  fn pair(&self) -> Option<(usize, usize)> {
+    self.base.zip(self.head)
+  }
+}
+
+/// A run of rows that keeps the same distance between the two images.
+#[derive(Clone, Copy)]
+struct Anchor {
+  base_y: usize,
+  head_y: usize,
+  height: usize,
+}
+
+impl Anchor {
+  fn dy(&self) -> isize {
+    self.head_y as isize - self.base_y as isize
+  }
+}
+
+/// The moved blocks, top to bottom, those side by side that moved by the
+/// same amount as one. `None` when two of them cross, or moved by different
+/// amounts over the same rows: no cut lines up both.
+fn anchors(report: &ShiftReport) -> Option<Vec<Anchor>> {
+  let mut anchors: Vec<Anchor> = Vec::new();
+  // The report holds its segments top to bottom.
+  for segment in &report.segments {
+    let anchor = Anchor {
+      base_y: segment.base_y as usize,
+      head_y: segment.head_y as usize,
+      height: segment.height as usize,
+    };
+    match anchors.last_mut() {
+      Some(last) if anchor.head_y < last.head_y + last.height => {
+        if anchor.dy() != last.dy() {
+          return None;
+        }
+        last.height = last.height.max(anchor.head_y + anchor.height - last.head_y);
+      }
+      Some(last) if anchor.base_y < last.base_y + last.height => return None,
+      _ => anchors.push(anchor),
+    }
+  }
+  Some(anchors)
+}
+
+/// The first row `bands` cover in `start..end`.
+fn first_band_row(bands: &[Rect], start: usize, end: usize) -> Option<usize> {
+  bands
+    .iter()
+    .filter(|band| (band.y as usize) < end && (band.y + band.height) as usize > start)
+    .map(|band| (band.y as usize).max(start))
+    .min()
+}
+
+/// One image's side of the rows between two anchors.
+struct Side<'a> {
+  y: usize,
+  rows: usize,
+  /// Rows of the image with no counterpart in the other.
+  alone: &'a [Rect],
+}
+
+/// Cut the two images into pieces: between two anchors, the image with
+/// fewer rows is left blank for the difference.
+///
+/// The blank faces the first rows the other image is alone to have, or
+/// closes the gap when the report holds none. When the shorter image has
+/// rows of its own there too, content was replaced by taller content: the
+/// two are paired from the top and the blank comes last, as a text diff
+/// pairs the lines of a block that was rewritten.
+fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Vec<Piece>> {
+  let anchors = anchors(report)?;
+  let end = Anchor {
+    base_y: base_rows,
+    head_y: head_rows,
+    height: 0,
+  };
+  let mut pieces: Vec<Piece> = Vec::new();
+  let mut y = 0;
+  let mut push = |base: Option<usize>, head: Option<usize>, rows: usize| {
+    if rows > 0 {
+      pieces.push(Piece {
+        y,
+        base,
+        head,
+        rows,
+      });
+      y += rows;
+    }
+  };
+  let (mut base_y, mut head_y) = (0, 0);
+  for anchor in anchors.into_iter().chain([end]) {
+    if anchor.base_y < base_y || anchor.head_y < head_y {
+      return None;
+    }
+    let base = Side {
+      y: base_y,
+      rows: anchor.base_y - base_y,
+      alone: &report.removed,
+    };
+    let head = Side {
+      y: head_y,
+      rows: anchor.head_y - head_y,
+      alone: &report.inserted,
+    };
+    let head_is_long = head.rows > base.rows;
+    let (short, long) = if head_is_long {
+      (&base, &head)
+    } else {
+      (&head, &base)
+    };
+    let has_alone = |side: &Side| first_band_row(side.alone, side.y, side.y + side.rows);
+    let before = match has_alone(long) {
+      Some(row) if has_alone(short).is_none() => (row - long.y).min(short.rows),
+      _ => short.rows,
+    };
+    let blank = long.rows - short.rows;
+    // In the order of `push`: base, then head.
+    let both = |short: usize, long: usize| {
+      if head_is_long {
+        (Some(short), Some(long))
+      } else {
+        (Some(long), Some(short))
+      }
+    };
+    let alone = |long: usize| {
+      if head_is_long {
+        (None, Some(long))
+      } else {
+        (Some(long), None)
+      }
+    };
+    let (first, second) = both(short.y, long.y);
+    push(first, second, before);
+    let (first, second) = alone(long.y + before);
+    push(first, second, blank);
+    let (first, second) = both(short.y + before, long.y + before + blank);
+    push(first, second, short.rows - before);
+    push(Some(anchor.base_y), Some(anchor.head_y), anchor.height);
+    base_y = anchor.base_y + anchor.height;
+    head_y = anchor.head_y + anchor.height;
+  }
+  // Images of the same height that only hold sideways moves leave nothing
+  // blank: they are lined up as they are.
+  pieces
+    .iter()
+    .any(|piece| piece.pair().is_none())
+    .then_some(pieces)
+}
+
+/// Columns `x0..x1` a rect covers, when it covers row `y`.
+fn columns_at(rect: &Rect, y: usize) -> Option<(usize, usize)> {
+  let rows = rect.y as usize..(rect.y + rect.height) as usize;
+  rows
+    .contains(&y)
+    .then_some((rect.x as usize, (rect.x + rect.width) as usize))
+}
+
+/// Whether every row facing another row than its own may: each of its
+/// pixels is content that moved by that distance, a change the report
+/// holds, or the same within the mask's threshold.
+fn holds(input: &Input, report: &ShiftReport, pieces: &[Piece]) -> bool {
+  let width = input.base.width;
+  pieces.iter().all(|piece| {
+    let Some((base, head)) = piece.pair().filter(|(base, head)| base != head) else {
+      return true;
+    };
+    let dy = head as isize - base as isize;
+    let rows = (base..base + piece.rows).zip(head..head + piece.rows);
+    // The areas that need no checking, among which few reach these rows.
+    let near = |rect: &Rect, y: usize| {
+      (rect.y as usize) < y + piece.rows && (rect.y + rect.height) as usize > y
+    };
+    let moved: Vec<Rect> = report
+      .segments
+      .iter()
+      .filter(|segment| segment.dy() == dy as i64)
+      .map(|segment| Rect {
+        x: segment.x,
+        y: segment.head_y,
+        width: segment.width,
+        height: segment.height,
+      })
+      .filter(|rect| near(rect, head))
+      .collect();
+    let inserted: Vec<&Rect> = report
+      .inserted
+      .iter()
+      .filter(|rect| near(rect, head))
+      .collect();
+    let removed: Vec<&Rect> = report
+      .removed
+      .iter()
+      .filter(|rect| near(rect, base))
+      .collect();
+    let mut explained: Vec<(usize, usize)> = Vec::new();
+    for (base_y, head_y) in rows {
+      explained.clear();
+      explained.extend(moved.iter().filter_map(|rect| columns_at(rect, head_y)));
+      explained.extend(inserted.iter().filter_map(|rect| columns_at(rect, head_y)));
+      explained.extend(removed.iter().filter_map(|rect| columns_at(rect, base_y)));
+      explained.sort_unstable();
+      let mut x = 0;
+      let same = |x0: usize, x1: usize| {
+        x0 >= x1
+          || matches(
+            input.head.row(head_y, x0, x1 - 1),
+            input.base.row(base_y, x0, x1 - 1),
+            input.max_delta,
+            |_, _| false,
+          )
+      };
+      for &(start, end) in &explained {
+        if !same(x, start) {
+          return false;
+        }
+        x = x.max(end);
+      }
+      if !same(x, width) {
+        return false;
+      }
+    }
+    true
+  })
+}
+
+/// Clear columns `x0..x1` of the packed rows `bits`.
+fn clear(bits: &mut [u8], stride: usize, (x0, x1): (usize, usize)) {
+  for row in bits.chunks_mut(stride) {
+    for x in x0..x1 {
+      row[x / 8] &= !(0x80 >> (x % 8));
+    }
+  }
+}
+
+/// A canvas of `rows` rows that holds those of `view` from row `y`.
+fn window(view: View<'_>, y: usize, rows: usize) -> View<'_> {
+  view.skip_rows(y).crop(rows)
+}
+
+/// The mask of the rows as `pieces` pair them.
+fn mask(input: &Input, report: &ShiftReport, pieces: &[Piece], height: usize) -> Mask {
+  let width = input.base.width;
+  let stride = width.div_ceil(8);
+  let mut bits = vec![0u8; stride * height];
+  let rows_of = |piece: &Piece| piece.y * stride..(piece.y + piece.rows) * stride;
+  // An image that has no rows for a piece is transparent there.
+  for piece in pieces {
+    let plane = &mut bits[rows_of(piece)];
+    match piece.pair() {
+      // Rows that face their own are in the mask already.
+      Some((base, head)) if base == head => {
+        for (row, y) in plane.chunks_mut(stride).zip(base..) {
+          row.copy_from_slice(input.mask.row(y));
+        }
+      }
+      Some((base, head)) => scan_plane(
+        window(input.base, base, piece.rows),
+        window(input.head, head, piece.rows),
+        plane,
+        input.max_delta,
+        input.noise,
+      ),
+      // Rows facing a blank have nothing to differ from.
+      None => {}
+    }
+  }
+
+  // What is only movement is no change: the blocks that moved by the
+  // distance their rows are paired at, which rendering them anew a fraction
+  // of a pixel away leaves traces of, and what the report hides of rows
+  // that face their own.
+  for piece in pieces {
+    let Some((base, head)) = piece.pair() else {
+      continue;
+    };
+    let dy = head as i64 - base as i64;
+    let moved = report
+      .segments
+      .iter()
+      .filter(|segment| segment.dy() == dy)
+      .map(|segment| Rect {
+        x: segment.x,
+        y: segment.head_y,
+        width: segment.width,
+        height: segment.height,
+      });
+    let hidden = report.hidden.iter().copied().filter(|_| dy == 0);
+    for rect in moved.chain(hidden) {
+      let start = (rect.y as usize).max(head);
+      let end = ((rect.y + rect.height) as usize).min(head + piece.rows);
+      if start < end {
+        let rows = (piece.y + start - head) * stride..(piece.y + end - head) * stride;
+        clear(
+          &mut bits[rows],
+          stride,
+          (rect.x as usize, (rect.x + rect.width) as usize),
+        );
+      }
+    }
+  }
+  Mask::from_rows(width as u32, height as u32, bits)
+}
+
+/// The rows of one image in `pieces`, consecutive ones as one run.
+fn runs(pieces: &[Piece], source: impl Fn(&Piece) -> Option<usize>) -> Vec<AlignedRows> {
+  let mut runs: Vec<AlignedRows> = Vec::new();
+  for piece in pieces {
+    let Some(source_y) = source(piece) else {
+      continue;
+    };
+    let (source_y, y, height) = (source_y as u32, piece.y as u32, piece.rows as u32);
+    match runs.last_mut() {
+      Some(last) if last.source_y + last.height == source_y && last.y + last.height == y => {
+        last.height += height;
+      }
+      _ => runs.push(AlignedRows {
+        source_y,
+        y,
+        height,
+      }),
+    }
+  }
+  runs
+}
+
+/// Line up the two images of `report`, when cutting them across their whole
+/// width lines up everything that moved.
+pub(crate) fn align(input: &Input, report: &ShiftReport) -> Option<Alignment> {
+  let (_, base_rows) = input.base.image_size();
+  let (_, head_rows) = input.head.image_size();
+  let pieces = pieces(report, base_rows, head_rows)?;
+  if !holds(input, report, &pieces) {
+    return None;
+  }
+  let height = pieces.last().map_or(0, |piece| piece.y + piece.rows);
+  Some(Alignment {
+    height: height as u32,
+    base: runs(&pieces, |piece| piece.base),
+    head: runs(&pieces, |piece| piece.head),
+    mask: mask(input, report, &pieces, height),
+  })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::shift::ShiftSegment;
+
+  fn segment(base_y: u32, head_y: u32, height: u32) -> ShiftSegment {
+    ShiftSegment {
+      x: 0,
+      width: 200,
+      base_y,
+      head_y,
+      height,
+      dx: 0,
+    }
+  }
+
+  fn band(y: u32, height: u32) -> Rect {
+    Rect {
+      x: 0,
+      y,
+      width: 200,
+      height,
+    }
+  }
+
+  fn report(segments: &[ShiftSegment], inserted: &[Rect], removed: &[Rect]) -> ShiftReport {
+    ShiftReport {
+      segments: segments.to_vec(),
+      inserted: inserted.to_vec(),
+      removed: removed.to_vec(),
+      ..ShiftReport::default()
+    }
+  }
+
+  /// The rows of each image, as `(source_y, y, height)`.
+  fn cut(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<[Vec<[u32; 3]>; 2]> {
+    let pieces = pieces(report, base_rows, head_rows)?;
+    let rows = |runs: Vec<AlignedRows>| {
+      runs
+        .into_iter()
+        .map(|run| [run.source_y, run.y, run.height])
+        .collect()
+    };
+    Some([
+      rows(runs(&pieces, |piece| piece.base)),
+      rows(runs(&pieces, |piece| piece.head)),
+    ])
+  }
+
+  #[test]
+  fn leaves_the_base_blank_where_the_head_has_new_rows() {
+    let report = report(&[segment(90, 120, 310)], &[band(90, 30)], &[]);
+    assert_eq!(
+      cut(&report, 400, 430),
+      Some([vec![[0, 0, 90], [90, 120, 310]], vec![[0, 0, 430]]])
+    );
+  }
+
+  #[test]
+  fn leaves_the_head_blank_where_rows_of_the_base_are_gone() {
+    let report = report(&[segment(120, 90, 310)], &[], &[band(90, 30)]);
+    assert_eq!(
+      cut(&report, 430, 400),
+      Some([vec![[0, 0, 430]], vec![[0, 0, 90], [90, 120, 310]]])
+    );
+  }
+
+  #[test]
+  fn puts_the_blank_in_front_of_the_new_rows() {
+    // The new rows start at 62: the report holds their content, not the 8
+    // rows of background between it and the block.
+    let report = report(&[segment(70, 100, 330)], &[band(62, 20)], &[]);
+    assert_eq!(
+      cut(&report, 400, 430),
+      Some([vec![[0, 0, 62], [62, 92, 338]], vec![[0, 0, 430]]])
+    );
+  }
+
+  #[test]
+  fn comes_back_level_after_rows_added_then_removed() {
+    let report = report(&[segment(90, 120, 180)], &[band(90, 30)], &[band(270, 30)]);
+    assert_eq!(
+      cut(&report, 400, 400),
+      Some([
+        vec![[0, 0, 90], [90, 120, 310]],
+        vec![[0, 0, 300], [300, 330, 100]]
+      ])
+    );
+  }
+
+  #[test]
+  fn pairs_replaced_content_from_the_top() {
+    let report = report(
+      &[segment(160, 200, 240)],
+      &[band(100, 100)],
+      &[band(100, 60)],
+    );
+    assert_eq!(
+      cut(&report, 400, 440),
+      Some([vec![[0, 0, 160], [160, 200, 240]], vec![[0, 0, 440]]])
+    );
+  }
+
+  #[test]
+  fn reads_blocks_a_row_apart_as_one_run() {
+    let report = report(
+      &[segment(90, 120, 100), segment(191, 221, 209)],
+      &[band(90, 30), band(220, 1)],
+      &[],
+    );
+    assert_eq!(
+      cut(&report, 400, 430),
+      Some([vec![[0, 0, 90], [90, 120, 310]], vec![[0, 0, 430]]])
+    );
+  }
+
+  #[test]
+  fn reads_columns_pushed_by_the_same_amount_as_one_block() {
+    let right = ShiftSegment {
+      x: 100,
+      width: 100,
+      ..segment(150, 180, 100)
+    };
+    let report = report(&[segment(90, 120, 310), right], &[band(90, 30)], &[]);
+    assert_eq!(
+      cut(&report, 400, 430),
+      Some([vec![[0, 0, 90], [90, 120, 310]], vec![[0, 0, 430]]])
+    );
+  }
+
+  #[test]
+  fn cuts_nothing_when_no_cut_lines_the_blocks_up() {
+    // Two columns pushed by different amounts.
+    let right = ShiftSegment {
+      x: 100,
+      width: 100,
+      ..segment(90, 190, 250)
+    };
+    let columns = report(&[segment(90, 120, 300), right], &[], &[]);
+    assert_eq!(cut(&columns, 400, 440), None);
+    // Two blocks that swapped.
+    let swapped = report(&[segment(200, 100, 100), segment(100, 200, 100)], &[], &[]);
+    assert_eq!(cut(&swapped, 400, 400), None);
+    // A block that crosses another.
+    let crossed = report(&[segment(300, 100, 40), segment(200, 230, 200)], &[], &[]);
+    assert_eq!(cut(&crossed, 400, 430), None);
+  }
+
+  #[test]
+  fn cuts_nothing_when_content_only_moved_sideways() {
+    let sideways = ShiftSegment {
+      dx: 8,
+      ..segment(90, 90, 100)
+    };
+    assert_eq!(cut(&report(&[sideways], &[], &[]), 400, 400), None);
+  }
+
+  #[test]
+  fn clears_columns_of_packed_rows() {
+    let mut bits = vec![0xffu8; 4];
+    clear(&mut bits, 2, (3, 10));
+    assert_eq!(bits, [0b1110_0000, 0b0011_1111, 0b1110_0000, 0b0011_1111]);
+  }
+}
