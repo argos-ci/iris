@@ -18,7 +18,7 @@
 
 use crate::compare::scan_plane;
 use crate::mask::{Mask, Rect};
-use crate::shift::{matches, Input, ShiftReport};
+use crate::shift::{matches, Input, ShiftReport, WINDOW};
 use crate::view::View;
 
 /// Consecutive rows of an image, and where they start in the aligned view.
@@ -326,21 +326,22 @@ fn clear(bits: &mut [u8], stride: usize, (x0, x1): (usize, usize)) {
 }
 
 /// The two images from the rows a piece pairs, and the row of those views
-/// the piece starts at: the row above and the row below are kept, when both
-/// images have them, for the detector of rendering noise to read the same
-/// neighbours it read in the first scan.
+/// the piece starts at: the rows the detectors of rendering noise read
+/// above and below the piece are kept, as many as both images have, for
+/// them to read the same neighbours they read in the first scan. The
+/// classic detector looks at the neighbours of a neighbour, two rows away.
 fn windows<'a>(
   input: &Input<'a>,
   (base, head): (usize, usize),
   rows: usize,
 ) -> (View<'a>, View<'a>, usize) {
-  let above = usize::from(base > 0 && head > 0);
+  let above = base.min(head).min(WINDOW);
   let (base, head) = (
     input.base.skip_rows(base - above),
     input.head.skip_rows(head - above),
   );
-  // Both on one canvas: the detector reads the same neighbours in each.
-  let height = (above + rows + 1).min(base.height).min(head.height);
+  // Both on one canvas: the detectors read the same neighbours in each.
+  let height = (above + rows + WINDOW).min(base.height).min(head.height);
   (base.crop(height), head.crop(height), above)
 }
 
@@ -438,6 +439,9 @@ pub(crate) fn align(input: &Input, report: &ShiftReport) -> Option<Alignment> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::antialias::Noise;
+  use crate::image::Image;
+  use crate::options::Antialiasing;
   use crate::shift::ShiftSegment;
 
   fn segment(base_y: u32, head_y: u32, height: u32) -> ShiftSegment {
@@ -630,6 +634,36 @@ mod tests {
     let rects: Vec<Rect> = moved(&report, 30).collect();
     assert_eq!(rects, [band(120, 60), band(180, 40)]);
     assert_eq!(moved(&report, 0).count(), 0);
+  }
+
+  #[test]
+  fn scans_a_piece_with_the_rows_the_detectors_read_around_it() {
+    // Pixels numbered row by row, four to a row.
+    let image = Image::new(4, 20, (0..80).collect()).unwrap();
+    let view = View::new(&image, 4, 20);
+    let mask = Mask::from_fn(4, 20, |_, _| false);
+    let input = Input {
+      base: view,
+      head: view,
+      raw_rows: (0, 19),
+      raw_columns: &[0],
+      mask: &mask,
+      max_delta: 0,
+      edge_delta: 0,
+      noise: Noise::new(Antialiasing::Classic, 0),
+      min_rows: 4,
+    };
+    // Base rows 5..9 face head rows 8..12: three rows of each are kept
+    // above them, and three below.
+    let (base, head, first_row) = windows(&input, (5, 8), 4);
+    assert_eq!(first_row, 3);
+    assert_eq!((base.height, head.height), (10, 10));
+    assert_eq!((base.at(0, 0), head.at(0, 0)), (8, 20));
+    // Near the top and the bottom, as many as both images have.
+    let (base, _, first_row) = windows(&input, (1, 8), 4);
+    assert_eq!((first_row, base.at(0, 0)), (1, 0));
+    let (base, head, _) = windows(&input, (5, 14), 4);
+    assert_eq!((base.height, head.height), (3 + 4 + 2, 3 + 4 + 2));
   }
 
   #[test]

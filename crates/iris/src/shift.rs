@@ -79,7 +79,7 @@ const CLUSTER_GAP: usize = 32;
 /// Widest line down a gutter that is still part of it: a border.
 const BORDER: usize = 2;
 /// Pixels the noise detectors read on either side of the one they judge.
-const WINDOW: usize = 3;
+pub(crate) const WINDOW: usize = 3;
 
 /// A block of rows found elsewhere in the head image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
