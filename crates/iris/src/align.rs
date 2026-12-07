@@ -123,14 +123,27 @@ struct Side<'a> {
 }
 
 /// Cut the two images into pieces: between two anchors, the image with
-/// fewer rows is left blank for the difference.
+/// fewer rows is left blank for the difference. `faces(base, head, rows)`
+/// says whether `rows` rows of the base image from `base` may face as many
+/// of the head image from `head`; every pair of rows the pieces make is
+/// checked with it, and when one does not hold there is no cut.
 ///
-/// The blank faces the first rows the other image is alone to have, or
-/// closes the gap when the report holds none. When the shorter image has
-/// rows of its own there too, content was replaced by taller content: the
-/// two are paired from the top and the blank comes last, as a text diff
-/// pairs the lines of a block that was rewritten.
-fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Vec<Piece>> {
+/// The blank goes where the rows on either side of it line up, as a text
+/// diff keeps what two files share at the start and at the end of a change:
+/// above the blank, the rows are paired as the anchor above pairs its own,
+/// below it as the anchor below does. Between the longest run that lines up
+/// from the top and the longest from the bottom, the blank faces the first
+/// rows the other image is alone to have, or closes the gap when the report
+/// holds none. When the shorter image has rows of its own there too,
+/// content was replaced by taller content: the two are paired from the top
+/// and the blank comes last, as a text diff pairs the lines of a block that
+/// was rewritten.
+fn pieces(
+  report: &ShiftReport,
+  base_rows: usize,
+  head_rows: usize,
+  faces: impl Fn(usize, usize, usize) -> bool,
+) -> Option<Vec<Piece>> {
   let anchors = anchors(report)?;
   // Content that only moved sideways leaves nothing to line up, whatever
   // the heights of the two images.
@@ -186,19 +199,38 @@ fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Ve
     } else {
       (&head, &base)
     };
+    let blank = long.rows - short.rows;
+    // In the order of `push` and `faces`: base, then head.
+    let order = |short: usize, long: usize| {
+      if head_is_long {
+        (short, long)
+      } else {
+        (long, short)
+      }
+    };
+    let face = |short: usize, long: usize| {
+      let (base, head) = order(short, long);
+      faces(base, head, 1)
+    };
+    let top = (0..short.rows)
+      .take_while(|&row| face(short.y + row, long.y + row))
+      .count();
+    let bottom = (0..short.rows)
+      .rev()
+      .take_while(|&row| face(short.y + row, long.y + blank + row))
+      .count();
+    if top + bottom < short.rows {
+      return None;
+    }
     let has_alone = |side: &Side| first_band_row(side.alone, side.y, side.y + side.rows);
     let before = match has_alone(long) {
-      Some(row) if has_alone(short).is_none() => (row - long.y).min(short.rows),
+      Some(row) if has_alone(short).is_none() => row - long.y,
       _ => short.rows,
-    };
-    let blank = long.rows - short.rows;
-    // In the order of `push`: base, then head.
+    }
+    .clamp(short.rows - bottom, top);
     let both = |short: usize, long: usize| {
-      if head_is_long {
-        (Some(short), Some(long))
-      } else {
-        (Some(long), Some(short))
-      }
+      let (base, head) = order(short, long);
+      (Some(base), Some(head))
     };
     let alone = |long: usize| {
       if head_is_long {
@@ -213,6 +245,9 @@ fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Ve
     push(first, second, blank);
     let (first, second) = both(short.y + before, long.y + before + blank);
     push(first, second, short.rows - before);
+    if !faces(anchor.base_y, anchor.head_y, anchor.height) {
+      return None;
+    }
     push(Some(anchor.base_y), Some(anchor.head_y), anchor.height);
     base_y = anchor.base_y + anchor.height;
     head_y = anchor.head_y + anchor.height;
@@ -246,63 +281,57 @@ fn columns_at(rect: &Rect, y: usize) -> Option<(usize, usize)> {
     .then_some((rect.x as usize, (rect.x + rect.width) as usize))
 }
 
-/// Whether every row facing another row than its own may: each of its
-/// pixels is content that moved by that distance, a change the report
+/// Whether `rows` rows of the base image from `base` may face as many of
+/// the head image from `head`: each pixel of a row that faces another row
+/// than its own is content that moved by that distance, a change the report
 /// holds, or the same within the mask's threshold.
-fn holds(input: &Input, report: &ShiftReport, pieces: &[Piece]) -> bool {
-  let width = input.base.width;
-  pieces.iter().all(|piece| {
-    let Some((base, head)) = piece.pair().filter(|(base, head)| base != head) else {
-      return true;
+fn faces(input: &Input, report: &ShiftReport, base: usize, head: usize, rows: usize) -> bool {
+  if base == head {
+    return true;
+  }
+  let dy = head as i64 - base as i64;
+  // The areas that need no checking, among which few reach these rows.
+  let near =
+    |rect: &Rect, y: usize| (rect.y as usize) < y + rows && (rect.y + rect.height) as usize > y;
+  let moved: Vec<Rect> = moved(report, dy).filter(|rect| near(rect, head)).collect();
+  let inserted: Vec<&Rect> = report
+    .inserted
+    .iter()
+    .filter(|rect| near(rect, head))
+    .collect();
+  let removed: Vec<&Rect> = report
+    .removed
+    .iter()
+    .filter(|rect| near(rect, base))
+    .collect();
+  let mut explained: Vec<(usize, usize)> = Vec::new();
+  for (base_y, head_y) in (base..base + rows).zip(head..head + rows) {
+    explained.clear();
+    explained.extend(moved.iter().filter_map(|rect| columns_at(rect, head_y)));
+    explained.extend(inserted.iter().filter_map(|rect| columns_at(rect, head_y)));
+    explained.extend(removed.iter().filter_map(|rect| columns_at(rect, base_y)));
+    explained.sort_unstable();
+    let same = |x0: usize, x1: usize| {
+      x0 >= x1
+        || matches(
+          input.head.row(head_y, x0, x1 - 1),
+          input.base.row(base_y, x0, x1 - 1),
+          input.max_delta,
+          |_, _| false,
+        )
     };
-    let dy = head as isize - base as isize;
-    let rows = (base..base + piece.rows).zip(head..head + piece.rows);
-    // The areas that need no checking, among which few reach these rows.
-    let near = |rect: &Rect, y: usize| {
-      (rect.y as usize) < y + piece.rows && (rect.y + rect.height) as usize > y
-    };
-    let moved: Vec<Rect> = moved(report, dy as i64)
-      .filter(|rect| near(rect, head))
-      .collect();
-    let inserted: Vec<&Rect> = report
-      .inserted
-      .iter()
-      .filter(|rect| near(rect, head))
-      .collect();
-    let removed: Vec<&Rect> = report
-      .removed
-      .iter()
-      .filter(|rect| near(rect, base))
-      .collect();
-    let mut explained: Vec<(usize, usize)> = Vec::new();
-    for (base_y, head_y) in rows {
-      explained.clear();
-      explained.extend(moved.iter().filter_map(|rect| columns_at(rect, head_y)));
-      explained.extend(inserted.iter().filter_map(|rect| columns_at(rect, head_y)));
-      explained.extend(removed.iter().filter_map(|rect| columns_at(rect, base_y)));
-      explained.sort_unstable();
-      let mut x = 0;
-      let same = |x0: usize, x1: usize| {
-        x0 >= x1
-          || matches(
-            input.head.row(head_y, x0, x1 - 1),
-            input.base.row(base_y, x0, x1 - 1),
-            input.max_delta,
-            |_, _| false,
-          )
-      };
-      for &(start, end) in &explained {
-        if !same(x, start) {
-          return false;
-        }
-        x = x.max(end);
-      }
-      if !same(x, width) {
+    let mut x = 0;
+    for &(start, end) in &explained {
+      if !same(x, start) {
         return false;
       }
+      x = x.max(end);
     }
-    true
-  })
+    if !same(x, input.base.width) {
+      return false;
+    }
+  }
+  true
 }
 
 /// Clear columns `x0..x1` of the packed rows `bits`.
@@ -423,10 +452,9 @@ fn runs(pieces: &[Piece], source: impl Fn(&Piece) -> Option<usize>) -> Vec<Align
 pub(crate) fn align(input: &Input, report: &ShiftReport) -> Option<Alignment> {
   let (_, base_rows) = input.base.image_size();
   let (_, head_rows) = input.head.image_size();
-  let pieces = pieces(report, base_rows, head_rows)?;
-  if !holds(input, report, &pieces) {
-    return None;
-  }
+  let pieces = pieces(report, base_rows, head_rows, |base, head, rows| {
+    faces(input, report, base, head, rows)
+  })?;
   let height = pieces.last().map_or(0, |piece| piece.y + piece.rows);
   Some(Alignment {
     height: height as u32,
@@ -473,9 +501,23 @@ mod tests {
     }
   }
 
-  /// The rows of each image, as `(source_y, y, height)`.
+  /// The rows of each image, as `(source_y, y, height)`, when every pair of
+  /// rows may face each other.
   fn cut(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<[Vec<[u32; 3]>; 2]> {
-    let pieces = pieces(report, base_rows, head_rows)?;
+    cut_where(report, base_rows, head_rows, |_, _| true)
+  }
+
+  /// The same, when base row `base` may face head row `head` only where
+  /// `faces(base, head)` says so.
+  fn cut_where(
+    report: &ShiftReport,
+    base_rows: usize,
+    head_rows: usize,
+    faces: impl Fn(usize, usize) -> bool,
+  ) -> Option<[Vec<[u32; 3]>; 2]> {
+    let pieces = pieces(report, base_rows, head_rows, |base, head, rows| {
+      (0..rows).all(|row| base == head || faces(base + row, head + row))
+    })?;
     let rows = |runs: Vec<AlignedRows>| {
       runs
         .into_iter()
@@ -607,7 +649,7 @@ mod tests {
       &[band(90, 30)],
       &[],
     );
-    let pieces = pieces(&report, 400, 430).expect("pieces");
+    let pieces = pieces(&report, 400, 430, |_, _, _| true).expect("pieces");
     let piece = |y, base, head, rows| Piece {
       y,
       base,
@@ -622,6 +664,38 @@ mod tests {
         piece(120, Some(90), Some(120), 310),
       ]
     );
+  }
+
+  #[test]
+  fn moves_the_blank_down_to_where_the_rows_below_it_line_up() {
+    // A card in a row of cards grows from row 20, and the section below
+    // moves down 30 rows. The cards beside it did not move: their rows
+    // above row 60 only face their own, and the blank can only go below.
+    let report = report(&[segment(100, 130, 300)], &[band(20, 30)], &[]);
+    let faces = |base: usize, head: usize| head == base + 30 && base >= 60;
+    assert_eq!(
+      cut_where(&report, 400, 430, faces),
+      Some([vec![[0, 0, 60], [60, 90, 340]], vec![[0, 0, 430]]])
+    );
+  }
+
+  #[test]
+  fn moves_the_blank_up_to_where_the_rows_above_it_line_up() {
+    // Content laid out a fraction of a row lower lands partly 30 and partly
+    // 31 rows down. The last row of the gap belongs with the block below,
+    // which moved 31: the blank goes above it.
+    let report = report(&[segment(0, 30, 100), segment(105, 136, 295)], &[], &[]);
+    let faces = |base: usize, head: usize| head == base + 31 || (head == base + 30 && base < 104);
+    assert_eq!(
+      cut_where(&report, 400, 431, faces),
+      Some([vec![[0, 30, 104], [104, 135, 296]], vec![[0, 0, 431]]])
+    );
+  }
+
+  #[test]
+  fn cuts_nothing_when_no_blank_lines_the_rows_up() {
+    let report = report(&[segment(0, 30, 100), segment(110, 170, 290)], &[], &[]);
+    assert_eq!(cut_where(&report, 400, 460, |_, _| false), None);
   }
 
   #[test]

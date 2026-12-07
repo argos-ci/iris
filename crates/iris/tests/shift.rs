@@ -770,6 +770,45 @@ fn content_that_also_slid_sideways_keeps_the_alignment() {
 }
 
 #[test]
+fn a_card_that_grows_beside_another_is_cut_below_it() {
+  // Two cards side by side over a section of text. The first gains three
+  // lines under its first one, the row of cards grows by one line, and the
+  // section below moves down with it. The second card stays where it was:
+  // the blank cannot go where the new lines start, which would push it out
+  // of line, but it can lower down, past its last line.
+  let card = 120;
+  let width = 2 * card + 40;
+  let footer = text(width, 60..70);
+  let base = [
+    beside(
+      &[text(card, 0..1), block(card, 36, WHITE)].concat(),
+      40,
+      &text(card, 20..23),
+    ),
+    footer.clone(),
+  ]
+  .concat();
+  let head = [
+    beside(
+      &[text(card, 0..1), text(card, 900..903)].concat(),
+      40,
+      &[text(card, 20..23), block(card, 18, WHITE)].concat(),
+    ),
+    footer,
+  ]
+  .concat();
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+  assert_eq!(alignment.base, [rows(0, 0, 48), rows(48, 66, 186)]);
+  assert_eq!(alignment.head, [rows(0, 0, 252)]);
+  // The blank faces the last new line. The two above it face the first
+  // card's blank space, and are all that differs: the second card lines up
+  // with itself.
+  assert_eq!(alignment.mask.bounds(), Some(band(0, 18, card as u32, 30)));
+}
+
+#[test]
 fn alignment_is_off_unless_asked_for() {
   let width = 200;
   let base = text(width, 0..20);

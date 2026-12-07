@@ -186,9 +186,11 @@ files, by cutting each image where the other has rows it lacks:
 ```
 
 Between two blocks that moved, the image with fewer rows is left blank for the
-difference, in front of the first rows the other is alone to have. Content
-replaced by taller content is paired from the top, and the blank comes after
-it.
+difference, in front of the first rows the other is alone to have. Where the
+rows around the blank would not line up there, as when a card grows beside
+others that stayed put, it moves to where they do, the way a text diff keeps
+what two files share at the start and at the end of a change. Content replaced
+by taller content is paired from the top, and the blank comes after it.
 
 A cut spans the whole width, and a block only speaks for its own columns. So
 the pairing is checked pixel by pixel: every pixel of a row that faces another
