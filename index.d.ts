@@ -9,6 +9,15 @@
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
+/** Consecutive rows of an image, and where they start in the aligned view. */
+export interface AlignedRows {
+  /** First of the rows in the image. */
+  sourceY: number
+  /** First of the rows in the aligned view. */
+  y: number
+  height: number
+}
+
 /**
  * Compare two images, given as file paths or as encoded buffers (PNG, JPEG
  * or WebP), in one pass: score, mask, fingerprint and layout shifts.
@@ -64,6 +73,12 @@ export interface DiffOptions {
    */
   minShiftRows?: number
   /**
+   * Line up the two images of a shift, in `shift.alignment`, and compute
+   * the mask of the rows as they are paired. Defaults to false, or to true
+   * when `alignedOutput` is given.
+   */
+  alignment?: boolean
+  /**
    * Refuse to compare when the larger width times the larger height exceeds
    * this many pixels. Checked from the image headers, before anything is
    * decoded. A comparison holds both images, 4 bytes a pixel each, and a
@@ -80,6 +95,13 @@ export interface DiffOptions {
    * the PNG is returned in `mask.data`.
    */
   output?: string
+  /**
+   * Where to write the mask of a shift's alignment, as a PNG, which turns
+   * `alignment` on unless it is set to false. Without it the PNG is
+   * returned in `shift.alignment.mask.data`. Nothing is written when there
+   * is no alignment, and a file already there stays.
+   */
+  alignedOutput?: string
 }
 
 export interface DiffResult {
@@ -136,6 +158,36 @@ export interface Shift {
   hidden: Array<Rect>
   /** Pixels of the mask in `hidden`. */
   shiftedPixels: number
+  /**
+   * The two images lined up, when cutting them across their whole width
+   * puts everything that moved side by side. A column that stayed put
+   * beside content that moved, or columns pushed by different amounts,
+   * leave none.
+   */
+  alignment?: ShiftAlignment
+}
+
+/**
+ * The two images of a shift lined up, as the split view of a text diff
+ * lines up two files: each image is cut where the other has rows it lacks,
+ * and left blank there.
+ */
+export interface ShiftAlignment {
+  /** Rows of the aligned view. */
+  height: number
+  /**
+   * The rows of each image, top to bottom. Rows of the view an image does
+   * not fill are blank.
+   */
+  base: Array<AlignedRows>
+  head: Array<AlignedRows>
+  /**
+   * The pixels that differ between the rows as they are paired, movement
+   * left out: as wide as the diff's mask, `height` rows tall. Rows facing
+   * a blank hold none. Unlike the diff's mask, it is there even when no
+   * pixel differs, for a viewer to draw either way: `bounds` is then empty.
+   */
+  mask: DiffMask
 }
 
 /** A block of rows found elsewhere in the head image. */

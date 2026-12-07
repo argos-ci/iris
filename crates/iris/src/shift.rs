@@ -45,11 +45,13 @@
 //!
 //! The report says which areas of the mask hold only movement: the rows of a
 //! strip, or of a column, where both what is in the head image and what was
-//! in the base image are accounted for.
+//! in the base image are accounted for. Lining the two images up from it is
+//! the work of [`crate::align`].
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
+use crate::align::Alignment;
 use crate::antialias::Noise;
 use crate::delta::within;
 use crate::image::Image;
@@ -77,7 +79,7 @@ const CLUSTER_GAP: usize = 32;
 /// Widest line down a gutter that is still part of it: a border.
 const BORDER: usize = 2;
 /// Pixels the noise detectors read on either side of the one they judge.
-const WINDOW: usize = 3;
+pub(crate) const WINDOW: usize = 3;
 
 /// A block of rows found elsewhere in the head image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +122,9 @@ pub struct ShiftReport {
   /// there now are found elsewhere, near enough that the mask would not tell
   /// them apart.
   pub shifted_pixels: u64,
+  /// The two images lined up, when cutting them across their whole width
+  /// puts everything that moved side by side.
+  pub alignment: Option<Alignment>,
 }
 
 pub(crate) struct Input<'a> {
@@ -269,7 +274,7 @@ fn nearest(positions: &[usize], target: usize) -> &[usize] {
 /// column in `before`, or else passes `otherwise`, given that column and
 /// its colour. Equal pixels are skipped a chunk at a time.
 #[inline]
-fn matches(
+pub(crate) fn matches(
   now: Row,
   before: Row,
   max_delta: i64,

@@ -282,6 +282,43 @@ describe("diff", () => {
       result.diffPixels - 24 * 160,
     );
 
+    // Lined up, the base is left blank for the banner, and the head for the
+    // rows that fell off the bottom.
+    const aligned = await diff(await page(null), await page(54), {
+      alignment: true,
+    });
+    const alignment = aligned.shift!.alignment!;
+    expect(alignment.height).toBe(264);
+    expect(alignment.base).toEqual([
+      { sourceY: 0, y: 0, height: 54 },
+      { sourceY: 54, y: 78, height: 186 },
+    ]);
+    expect(alignment.head).toEqual([{ sourceY: 0, y: 0, height: 240 }]);
+    // Nothing differs then: no trace of what moved, and the rows facing a
+    // blank have nothing to differ from.
+    const alignedMask = await sharp(alignment.mask.data!).metadata();
+    expect([alignedMask.width, alignedMask.height]).toEqual([160, 264]);
+    expect(alignment.mask.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+
+    // Saying where to write the aligned mask asks for it.
+    const output = join(scratch, "aligned.png");
+    const written = await diff(await page(null), await page(54), {
+      alignedOutput: output,
+    });
+    expect(written.shift!.alignment!.mask.path).toBe(output);
+    expect(written.shift!.alignment!.mask.data).toBeUndefined();
+    expect((await readFile(output)).equals(alignment.mask.data!)).toBe(true);
+    const declined = await diff(await page(null), await page(54), {
+      alignment: false,
+      alignedOutput: join(scratch, "declined.png"),
+    });
+    expect(declined.shift!.alignment).toBeUndefined();
+    await expect(readFile(join(scratch, "declined.png"))).rejects.toThrow();
+
+    // Only when asked for.
+    expect(result.shift!.alignment).toBeUndefined();
+    expect(aligned.shift!.segments).toEqual(result.shift!.segments);
+
     const without = await diff(await page(null), await page(54), {
       shifts: false,
     });

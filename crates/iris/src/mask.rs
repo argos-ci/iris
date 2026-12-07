@@ -50,6 +50,20 @@ impl Mask {
     Self::assemble(width, height, bits, extent)
   }
 
+  /// Wrap packed rows, whichever bits are set in them.
+  pub(crate) fn from_rows(width: u32, height: u32, bits: Vec<u8>) -> Self {
+    let stride = (width as usize).div_ceil(8);
+    let mut extent = Extent::default();
+    for (y, row) in bits.chunks(stride.max(1)).enumerate() {
+      for (index, &byte) in row.iter().enumerate().filter(|(_, &byte)| byte != 0) {
+        let first = index * 8 + byte.leading_zeros() as usize;
+        let last = index * 8 + 7 - byte.trailing_zeros() as usize;
+        extent.include_span(first, last, y, byte.count_ones() as u64);
+      }
+    }
+    Self::from_bits(width, height, bits, extent)
+  }
+
   /// Read a mask back from a PNG: this crate's own output, or a legacy RGBA
   /// mask where differing pixels are opaque red on a transparent background.
   ///
@@ -234,6 +248,16 @@ impl Extent {
     self.min_y = self.min_y.min(y);
     self.max_y = self.max_y.max(y);
     self.count += 1;
+  }
+
+  /// Count `count` pixels of row `y`, the first at `first` and the last at
+  /// `last`.
+  fn include_span(&mut self, first: usize, last: usize, y: usize, count: u64) {
+    self.min_x = self.min_x.min(first);
+    self.max_x = self.max_x.max(last);
+    self.min_y = self.min_y.min(y);
+    self.max_y = self.max_y.max(y);
+    self.count += count;
   }
 
   pub(crate) fn merge(&mut self, other: &Extent) {

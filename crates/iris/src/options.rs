@@ -77,6 +77,10 @@ pub struct Options {
   /// Fewest rows of content that must move together to count as a shift:
   /// rows of plain background, which fit anywhere, do not count.
   pub min_shift_rows: u32,
+  /// Line up the two images of a shift, and compute the mask of the rows as
+  /// they are paired. Off by default: it costs a second scan of the rows
+  /// that moved.
+  pub alignment: bool,
   /// Refuse canvases larger than this many pixels, before decoding anything.
   /// A comparison holds both images, four bytes a pixel each, and a quarter
   /// of a byte per pixel of the canvas besides.
@@ -114,6 +118,7 @@ impl Options {
       fingerprint: true,
       shifts: true,
       min_shift_rows: 4,
+      alignment: false,
       max_pixels: None,
       threads: 0,
     }

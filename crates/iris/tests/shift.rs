@@ -3,7 +3,9 @@
 
 mod support;
 
-use iris::{compare, Antialiasing, Comparison, Image, Mask, Options, Rect, ShiftSegment};
+use iris::{
+  compare, AlignedRows, Antialiasing, Comparison, Image, Mask, Options, Rect, ShiftSegment,
+};
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const INK: [u8; 4] = [20, 24, 40, 255];
@@ -61,7 +63,11 @@ fn beside(left: &[Row], gutter: usize, right: &[Row]) -> Vec<Row> {
 }
 
 fn diff(base: &[Row], head: &[Row]) -> Comparison {
-  compare(&page(base), &page(head), &Options::default()).unwrap()
+  let options = Options {
+    alignment: true,
+    ..Options::default()
+  };
+  compare(&page(base), &page(head), &options).unwrap()
 }
 
 fn segment(x: u32, width: u32, base_y: u32, head_y: u32, height: u32) -> ShiftSegment {
@@ -593,4 +599,262 @@ fn padding_that_shrinks_is_movement() {
   assert_eq!(shift.segments[0].dy(), 18);
   let left = left_over(&result).expect("a change");
   assert!(inside(left, band(0, 54, width as u32, 12)), "{left:?}");
+}
+
+fn rows(source_y: u32, y: u32, height: u32) -> AlignedRows {
+  AlignedRows {
+    source_y,
+    y,
+    height,
+  }
+}
+
+#[test]
+fn an_inserted_block_leaves_the_base_blank() {
+  let width = 200;
+  let base = text(width, 0..20);
+  let mut head = base.clone();
+  head.splice(90..90, block(width, 30, [200, 30, 30, 255]));
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+
+  assert_eq!(alignment.height, 390);
+  assert_eq!(alignment.base, [rows(0, 0, 90), rows(90, 120, 270)]);
+  assert_eq!(alignment.head, [rows(0, 0, 390)]);
+  // Once lined up, nothing differs: the banner faces a blank.
+  assert_eq!(
+    (alignment.mask.width(), alignment.mask.height()),
+    (200, 390)
+  );
+  assert_eq!(alignment.mask.count(), 0);
+}
+
+#[test]
+fn a_removed_block_leaves_the_head_blank() {
+  let width = 200;
+  let mut base = text(width, 0..20);
+  base.splice(90..90, block(width, 30, [200, 30, 30, 255]));
+  let head = text(width, 0..20);
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+
+  assert_eq!(alignment.height, 390);
+  assert_eq!(alignment.base, [rows(0, 0, 390)]);
+  assert_eq!(alignment.head, [rows(0, 0, 90), rows(90, 120, 270)]);
+  assert_eq!(alignment.mask.count(), 0);
+}
+
+#[test]
+fn replaced_content_is_paired_from_the_top() {
+  let width = 200;
+  let mut base = text(width, 0..20);
+  let mut head = base.clone();
+  base.splice(90..90, block(width, 60, [200, 30, 30, 255]));
+  head.splice(90..90, block(width, 100, [30, 30, 200, 255]));
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+
+  // The old block faces the top of the new one, and the blank comes after.
+  assert_eq!(alignment.base, [rows(0, 0, 150), rows(150, 190, 270)]);
+  assert_eq!(alignment.head, [rows(0, 0, 460)]);
+  // What differs is the old block against the top of the new one.
+  assert_eq!(alignment.mask.bounds(), Some(band(0, 90, 200, 60)));
+  assert_eq!(alignment.mask.count(), 60 * 200);
+}
+
+#[test]
+fn a_page_that_comes_back_level_is_cut_twice() {
+  let width = 200;
+  let base = text(width, 0..20);
+  let mut head = base.clone();
+  // A banner after the fifth line, and the fifteenth line gone.
+  head.splice(90..90, block(width, 30, [200, 30, 30, 255]));
+  head.drain(282..300);
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+  let blanks = |runs: &[AlignedRows]| runs.len() - 1;
+  assert_eq!((blanks(&alignment.base), blanks(&alignment.head)), (1, 1));
+  assert_eq!(alignment.height, 360 + 30);
+}
+
+#[test]
+fn a_column_that_stayed_put_is_not_cut() {
+  let sidebar = text(60, 100..112);
+  let content = text(200, 0..12);
+  let mut moved = content.clone();
+  moved.splice(54..54, block(200, 24, [30, 90, 200, 255]));
+  moved.truncate(content.len());
+
+  let base = beside(&sidebar, 40, &content);
+  let head = beside(&sidebar, 40, &moved);
+  let shift = diff(&base, &head).shift.expect("a shift");
+
+  // The content moved, but cutting the page across would put the sidebar
+  // twenty-four rows off.
+  assert!(!shift.segments.is_empty());
+  assert_eq!(shift.alignment, None);
+
+  // Beside a plain margin, the same content is cut.
+  let margin = block(60, content.len(), WHITE);
+  let base = beside(&margin, 40, &content);
+  let head = beside(&margin, 40, &moved);
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+  assert_eq!(alignment.base, [rows(0, 0, 54), rows(54, 78, 162)]);
+  // The rows pushed off the bottom face a blank of their own.
+  assert_eq!(alignment.head, [rows(0, 0, 216)]);
+  assert_eq!(alignment.height, 240);
+}
+
+#[test]
+fn columns_pushed_by_different_amounts_are_not_cut() {
+  let (left, right) = (text(120, 0..12), text(120, 100..112));
+  let pushed = |column: &[Row], by: usize| {
+    let mut pushed = column.to_vec();
+    pushed.splice(54..54, block(120, by, [30, 90, 200, 255]));
+    pushed.truncate(column.len());
+    pushed
+  };
+
+  let base = beside(&left, 40, &right);
+  let head = beside(&pushed(&left, 24), 40, &pushed(&right, 48));
+  let shift = diff(&base, &head).shift.expect("a shift");
+
+  let distances: Vec<i64> = shift.segments.iter().map(ShiftSegment::dy).collect();
+  assert!(
+    distances.contains(&24) && distances.contains(&48),
+    "{distances:?}"
+  );
+  assert_eq!(shift.alignment, None);
+}
+
+#[test]
+fn content_that_also_slid_sideways_keeps_the_alignment() {
+  // A banner pushes the page down, and a narrow block below it also slides
+  // thirty columns right, as a centred element does when it widens. Lined
+  // up, the block faces itself thirty columns along: movement, which the
+  // aligned mask leaves out as it does content that only slid across.
+  let width = 200;
+  let slid = |left: usize| -> Vec<Row> {
+    text(120, 30..33)
+      .into_iter()
+      .map(|row| [vec![WHITE; left], row, vec![WHITE; width - 120 - left]].concat())
+      .collect()
+  };
+  let base = [text(width, 0..5), slid(10), text(width, 5..15)].concat();
+  let head = [
+    text(width, 0..5),
+    block(width, 30, [200, 30, 30, 255]),
+    slid(40),
+    text(width, 5..15),
+  ]
+  .concat();
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  assert!(
+    shift
+      .segments
+      .iter()
+      .any(|segment| segment.dy() == 30 && segment.dx == 30),
+    "{:?}",
+    shift.segments
+  );
+  let alignment = shift.alignment.expect("an alignment");
+  assert_eq!(alignment.base, [rows(0, 0, 90), rows(90, 120, 234)]);
+  assert_eq!(alignment.head, [rows(0, 0, 354)]);
+  assert_eq!(alignment.mask.count(), 0);
+}
+
+#[test]
+fn a_card_that_grows_beside_another_is_cut_below_it() {
+  // Two cards side by side over a section of text. The first gains three
+  // lines under its first one, the row of cards grows by one line, and the
+  // section below moves down with it. The second card stays where it was:
+  // the blank cannot go where the new lines start, which would push it out
+  // of line, but it can lower down, past its last line.
+  let card = 120;
+  let width = 2 * card + 40;
+  let footer = text(width, 60..70);
+  let base = [
+    beside(
+      &[text(card, 0..1), block(card, 36, WHITE)].concat(),
+      40,
+      &text(card, 20..23),
+    ),
+    footer.clone(),
+  ]
+  .concat();
+  let head = [
+    beside(
+      &[text(card, 0..1), text(card, 900..903)].concat(),
+      40,
+      &[text(card, 20..23), block(card, 18, WHITE)].concat(),
+    ),
+    footer,
+  ]
+  .concat();
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+  assert_eq!(alignment.base, [rows(0, 0, 48), rows(48, 66, 186)]);
+  assert_eq!(alignment.head, [rows(0, 0, 252)]);
+  // The blank faces the last new line. The two above it face the first
+  // card's blank space, and are all that differs: the second card lines up
+  // with itself.
+  assert_eq!(alignment.mask.bounds(), Some(band(0, 18, card as u32, 30)));
+}
+
+#[test]
+fn alignment_is_off_unless_asked_for() {
+  let width = 200;
+  let base = text(width, 0..20);
+  let mut head = base.clone();
+  head.splice(90..90, block(width, 30, [200, 30, 30, 255]));
+  let result = compare(&page(&base), &page(&head), &Options::default()).unwrap();
+  assert_eq!(result.shift.expect("a shift").alignment, None);
+}
+
+#[test]
+fn a_change_under_a_shift_keeps_the_alignment() {
+  let width = 200;
+  let base = text(width, 0..20);
+  let mut head = base.clone();
+  // The twelfth line is rewritten, under a banner after the fifth.
+  head.splice(198..216, text_line(width, 77));
+  head.splice(90..90, block(width, 30, [200, 30, 30, 255]));
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+
+  assert_eq!(alignment.base, [rows(0, 0, 90), rows(90, 120, 270)]);
+  assert_eq!(alignment.head, [rows(0, 0, 390)]);
+  // Lined up, the rewritten line is all that differs.
+  let bounds = alignment.mask.bounds().expect("a change");
+  assert!(inside(bounds, band(0, 228, 200, 12)), "{bounds:?}");
+  assert!(alignment.mask.count() > 0);
+}
+
+#[test]
+fn a_word_changed_under_a_shift_keeps_the_alignment() {
+  let width = 200;
+  let base = text(width, 0..20);
+  let mut head = base.clone();
+  // A word of the twelfth line is rewritten, under a banner after the fifth.
+  let other = text_line(width, 77);
+  for (row, other) in head[198..216].iter_mut().zip(&other) {
+    row[60..90].copy_from_slice(&other[60..90]);
+  }
+  head.splice(90..90, block(width, 30, [200, 30, 30, 255]));
+
+  let result = diff(&base, &head);
+  let shift = result.shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+
+  assert_eq!(alignment.base, [rows(0, 0, 90), rows(90, 120, 270)]);
+  let bounds = alignment.mask.bounds().expect("a change");
+  assert!(inside(bounds, band(60, 228, 30, 12)), "{bounds:?}");
 }
