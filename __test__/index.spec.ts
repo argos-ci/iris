@@ -300,14 +300,20 @@ describe("diff", () => {
     expect([alignedMask.width, alignedMask.height]).toEqual([160, 264]);
     expect(alignment.mask.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
 
+    // Saying where to write the aligned mask asks for it.
     const output = join(scratch, "aligned.png");
     const written = await diff(await page(null), await page(54), {
-      alignment: true,
       alignedOutput: output,
     });
     expect(written.shift!.alignment!.mask.path).toBe(output);
     expect(written.shift!.alignment!.mask.data).toBeUndefined();
     expect((await readFile(output)).equals(alignment.mask.data!)).toBe(true);
+    const declined = await diff(await page(null), await page(54), {
+      alignment: false,
+      alignedOutput: join(scratch, "declined.png"),
+    });
+    expect(declined.shift!.alignment).toBeUndefined();
+    await expect(readFile(join(scratch, "declined.png"))).rejects.toThrow();
 
     // Only when asked for.
     expect(result.shift!.alignment).toBeUndefined();

@@ -56,7 +56,8 @@ pub struct JsDiffOptions {
   /// to 4.
   pub min_shift_rows: Option<u32>,
   /// Line up the two images of a shift, in `shift.alignment`, and compute
-  /// the mask of the rows as they are paired. Defaults to false.
+  /// the mask of the rows as they are paired. Defaults to false, or to true
+  /// when `alignedOutput` is given.
   pub alignment: Option<bool>,
   /// Refuse to compare when the larger width times the larger height exceeds
   /// this many pixels. Checked from the image headers, before anything is
@@ -69,8 +70,10 @@ pub struct JsDiffOptions {
   /// Where to write the mask, as a PNG, when the images differ. Without it
   /// the PNG is returned in `mask.data`.
   pub output: Option<String>,
-  /// Where to write the mask of a shift's alignment, as a PNG. Without it
-  /// the PNG is returned in `shift.alignment.mask.data`.
+  /// Where to write the mask of a shift's alignment, as a PNG, which turns
+  /// `alignment` on unless it is set to false. Without it the PNG is
+  /// returned in `shift.alignment.mask.data`. Nothing is written when there
+  /// is no alignment, and a file already there stays.
   pub aligned_output: Option<String>,
 }
 
@@ -127,9 +130,8 @@ fn build_options(js: Option<JsDiffOptions>) -> napi::Result<(Options, Outputs)> 
   if let Some(min_shift_rows) = js.min_shift_rows {
     options.min_shift_rows = min_shift_rows;
   }
-  if let Some(alignment) = js.alignment {
-    options.alignment = alignment;
-  }
+  // Saying where to write the aligned mask asks for it.
+  options.alignment = js.alignment.unwrap_or(js.aligned_output.is_some());
   if let Some(max_pixels) = js.max_pixels {
     options.max_pixels = Some(max_pixels.max(0.0) as u64);
   }

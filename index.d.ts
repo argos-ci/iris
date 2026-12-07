@@ -74,7 +74,8 @@ export interface DiffOptions {
   minShiftRows?: number
   /**
    * Line up the two images of a shift, in `shift.alignment`, and compute
-   * the mask of the rows as they are paired. Defaults to false.
+   * the mask of the rows as they are paired. Defaults to false, or to true
+   * when `alignedOutput` is given.
    */
   alignment?: boolean
   /**
@@ -95,8 +96,10 @@ export interface DiffOptions {
    */
   output?: string
   /**
-   * Where to write the mask of a shift's alignment, as a PNG. Without it
-   * the PNG is returned in `shift.alignment.mask.data`.
+   * Where to write the mask of a shift's alignment, as a PNG, which turns
+   * `alignment` on unless it is set to false. Without it the PNG is
+   * returned in `shift.alignment.mask.data`. Nothing is written when there
+   * is no alignment, and a file already there stays.
    */
   alignedOutput?: string
 }
