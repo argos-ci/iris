@@ -733,6 +733,43 @@ fn columns_pushed_by_different_amounts_are_not_cut() {
 }
 
 #[test]
+fn content_that_also_slid_sideways_keeps_the_alignment() {
+  // A banner pushes the page down, and a narrow block below it also slides
+  // thirty columns right, as a centred element does when it widens. Lined
+  // up, the block faces itself thirty columns along: movement, which the
+  // aligned mask leaves out as it does content that only slid across.
+  let width = 200;
+  let slid = |left: usize| -> Vec<Row> {
+    text(120, 30..33)
+      .into_iter()
+      .map(|row| [vec![WHITE; left], row, vec![WHITE; width - 120 - left]].concat())
+      .collect()
+  };
+  let base = [text(width, 0..5), slid(10), text(width, 5..15)].concat();
+  let head = [
+    text(width, 0..5),
+    block(width, 30, [200, 30, 30, 255]),
+    slid(40),
+    text(width, 5..15),
+  ]
+  .concat();
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  assert!(
+    shift
+      .segments
+      .iter()
+      .any(|segment| segment.dy() == 30 && segment.dx == 30),
+    "{:?}",
+    shift.segments
+  );
+  let alignment = shift.alignment.expect("an alignment");
+  assert_eq!(alignment.base, [rows(0, 0, 90), rows(90, 120, 234)]);
+  assert_eq!(alignment.head, [rows(0, 0, 354)]);
+  assert_eq!(alignment.mask.count(), 0);
+}
+
+#[test]
 fn alignment_is_off_unless_asked_for() {
   let width = 200;
   let base = text(width, 0..20);

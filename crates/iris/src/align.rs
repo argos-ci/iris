@@ -220,14 +220,16 @@ fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Ve
   Some(pieces)
 }
 
-/// Where the blocks that moved by `dy` rows, and by no column, are in the
-/// head image. A block that also moved sideways does not face itself once
-/// the rows are paired: it is a difference like any other.
+/// Where the blocks that moved by `dy` rows are in the head image. Those
+/// that also moved sideways count too: once their rows are paired, what is
+/// left of their move is the part the report found sideways, which is
+/// movement as much as content that only slid across, and is left out of
+/// the mask the same way.
 fn moved(report: &ShiftReport, dy: i64) -> impl Iterator<Item = Rect> + '_ {
   report
     .segments
     .iter()
-    .filter(move |segment| segment.dy() == dy && segment.dx == 0)
+    .filter(move |segment| segment.dy() == dy)
     .map(|segment| Rect {
       x: segment.x,
       y: segment.head_y,
@@ -619,14 +621,14 @@ mod tests {
   }
 
   #[test]
-  fn leaves_blocks_that_also_moved_sideways_to_the_mask() {
+  fn counts_blocks_that_also_moved_sideways_as_moved() {
     let sideways = ShiftSegment {
       dx: 8,
       ..segment(150, 180, 40)
     };
     let report = report(&[segment(90, 120, 60), sideways], &[], &[]);
     let rects: Vec<Rect> = moved(&report, 30).collect();
-    assert_eq!(rects, [band(120, 60)]);
+    assert_eq!(rects, [band(120, 60), band(180, 40)]);
     assert_eq!(moved(&report, 0).count(), 0);
   }
 
