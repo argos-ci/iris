@@ -156,9 +156,16 @@ fn scan_rows(
 }
 
 /// Set, in the packed rows `plane`, the pixels over `max_delta` between the
-/// first rows of two views, as many as `plane` holds.
-pub(crate) fn scan_plane(base: View, head: View, plane: &mut [u8], max_delta: i64, noise: Noise) {
-  scan_rows(base, head, 0, &mut [plane], &[max_delta], noise);
+/// rows of two views from `first_row`, as many as `plane` holds.
+pub(crate) fn scan_plane(
+  base: View,
+  head: View,
+  first_row: usize,
+  plane: &mut [u8],
+  max_delta: i64,
+  noise: Noise,
+) {
+  scan_rows(base, head, first_row, &mut [plane], &[max_delta], noise);
 }
 
 /// Images under this many pixels are scanned on the calling thread: starting

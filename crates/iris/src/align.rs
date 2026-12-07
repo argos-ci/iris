@@ -140,15 +140,25 @@ fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Ve
   let mut pieces: Vec<Piece> = Vec::new();
   let mut y = 0;
   let mut push = |base: Option<usize>, head: Option<usize>, rows: usize| {
-    if rows > 0 {
-      pieces.push(Piece {
+    if rows == 0 {
+      return;
+    }
+    // Rows that carry on from the last piece, in both images, belong to it:
+    // the mask is then scanned across them in one go, with no seam.
+    let follows = |last: &Piece| {
+      let end = |start: Option<usize>| start.map(|start| start + last.rows);
+      last.pair().is_some() && end(last.base) == base && end(last.head) == head
+    };
+    match pieces.last_mut() {
+      Some(last) if follows(last) => last.rows += rows,
+      _ => pieces.push(Piece {
         y,
         base,
         head,
         rows,
-      });
-      y += rows;
+      }),
     }
+    y += rows;
   };
   let (mut base_y, mut head_y) = (0, 0);
   for anchor in anchors.into_iter().chain([end]) {
@@ -210,6 +220,22 @@ fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Ve
     .then_some(pieces)
 }
 
+/// Where the blocks that moved by `dy` rows, and by no column, are in the
+/// head image. A block that also moved sideways does not face itself once
+/// the rows are paired: it is a difference like any other.
+fn moved(report: &ShiftReport, dy: i64) -> impl Iterator<Item = Rect> + '_ {
+  report
+    .segments
+    .iter()
+    .filter(move |segment| segment.dy() == dy && segment.dx == 0)
+    .map(|segment| Rect {
+      x: segment.x,
+      y: segment.head_y,
+      width: segment.width,
+      height: segment.height,
+    })
+}
+
 /// Columns `x0..x1` a rect covers, when it covers row `y`.
 fn columns_at(rect: &Rect, y: usize) -> Option<(usize, usize)> {
   let rows = rect.y as usize..(rect.y + rect.height) as usize;
@@ -233,16 +259,7 @@ fn holds(input: &Input, report: &ShiftReport, pieces: &[Piece]) -> bool {
     let near = |rect: &Rect, y: usize| {
       (rect.y as usize) < y + piece.rows && (rect.y + rect.height) as usize > y
     };
-    let moved: Vec<Rect> = report
-      .segments
-      .iter()
-      .filter(|segment| segment.dy() == dy as i64)
-      .map(|segment| Rect {
-        x: segment.x,
-        y: segment.head_y,
-        width: segment.width,
-        height: segment.height,
-      })
+    let moved: Vec<Rect> = moved(report, dy as i64)
       .filter(|rect| near(rect, head))
       .collect();
     let inserted: Vec<&Rect> = report
@@ -295,9 +312,23 @@ fn clear(bits: &mut [u8], stride: usize, (x0, x1): (usize, usize)) {
   }
 }
 
-/// A canvas of `rows` rows that holds those of `view` from row `y`.
-fn window(view: View<'_>, y: usize, rows: usize) -> View<'_> {
-  view.skip_rows(y).crop(rows)
+/// The two images from the rows a piece pairs, and the row of those views
+/// the piece starts at: the row above and the row below are kept, when both
+/// images have them, for the detector of rendering noise to read the same
+/// neighbours it read in the first scan.
+fn windows<'a>(
+  input: &Input<'a>,
+  (base, head): (usize, usize),
+  rows: usize,
+) -> (View<'a>, View<'a>, usize) {
+  let above = usize::from(base > 0 && head > 0);
+  let (base, head) = (
+    input.base.skip_rows(base - above),
+    input.head.skip_rows(head - above),
+  );
+  // Both on one canvas: the detector reads the same neighbours in each.
+  let height = (above + rows + 1).min(base.height).min(head.height);
+  (base.crop(height), head.crop(height), above)
 }
 
 /// The mask of the rows as `pieces` pair them.
@@ -316,13 +347,10 @@ fn mask(input: &Input, report: &ShiftReport, pieces: &[Piece], height: usize) ->
           row.copy_from_slice(input.mask.row(y));
         }
       }
-      Some((base, head)) => scan_plane(
-        window(input.base, base, piece.rows),
-        window(input.head, head, piece.rows),
-        plane,
-        input.max_delta,
-        input.noise,
-      ),
+      Some(pair) => {
+        let (base, head, first_row) = windows(input, pair, piece.rows);
+        scan_plane(base, head, first_row, plane, input.max_delta, input.noise);
+      }
       // Rows facing a blank have nothing to differ from.
       None => {}
     }
@@ -337,18 +365,8 @@ fn mask(input: &Input, report: &ShiftReport, pieces: &[Piece], height: usize) ->
       continue;
     };
     let dy = head as i64 - base as i64;
-    let moved = report
-      .segments
-      .iter()
-      .filter(|segment| segment.dy() == dy)
-      .map(|segment| Rect {
-        x: segment.x,
-        y: segment.head_y,
-        width: segment.width,
-        height: segment.height,
-      });
     let hidden = report.hidden.iter().copied().filter(|_| dy == 0);
-    for rect in moved.chain(hidden) {
+    for rect in moved(report, dy).chain(hidden) {
       let start = (rect.y as usize).max(head);
       let end = ((rect.y + rect.height) as usize).min(head + piece.rows);
       if start < end {
@@ -559,6 +577,44 @@ mod tests {
       ..segment(90, 90, 100)
     };
     assert_eq!(cut(&report(&[sideways], &[], &[]), 400, 400), None);
+  }
+
+  #[test]
+  fn keeps_rows_that_carry_on_in_one_piece() {
+    // Two blocks ten rows apart, pushed by the same banner: the rows between
+    // them are paired at the same distance, and scanned with them.
+    let report = report(
+      &[segment(90, 120, 100), segment(200, 230, 200)],
+      &[band(90, 30)],
+      &[],
+    );
+    let pieces = pieces(&report, 400, 430).expect("pieces");
+    let piece = |y, base, head, rows| Piece {
+      y,
+      base,
+      head,
+      rows,
+    };
+    assert_eq!(
+      pieces,
+      [
+        piece(0, Some(0), Some(0), 90),
+        piece(90, None, Some(90), 30),
+        piece(120, Some(90), Some(120), 310),
+      ]
+    );
+  }
+
+  #[test]
+  fn leaves_blocks_that_also_moved_sideways_to_the_mask() {
+    let sideways = ShiftSegment {
+      dx: 8,
+      ..segment(150, 180, 40)
+    };
+    let report = report(&[segment(90, 120, 60), sideways], &[], &[]);
+    let rects: Vec<Rect> = moved(&report, 30).collect();
+    assert_eq!(rects, [band(120, 60)]);
+    assert_eq!(moved(&report, 0).count(), 0);
   }
 
   #[test]

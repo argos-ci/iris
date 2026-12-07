@@ -741,3 +741,48 @@ fn alignment_can_be_turned_off() {
   let result = compare(&page(&base), &page(&head), &options).unwrap();
   assert_eq!(result.shift.expect("a shift").alignment, None);
 }
+
+#[test]
+fn a_change_under_a_shift_keeps_the_alignment() {
+  let width = 200;
+  let base = text(width, 0..20);
+  let mut head = base.clone();
+  // The twelfth line is rewritten, under a banner after the fifth.
+  head.splice(198..216, text_line(width, 77));
+  head.splice(90..90, block(width, 30, [200, 30, 30, 255]));
+
+  let shift = diff(&base, &head).shift.expect("a shift");
+  let alignment = shift.alignment.expect("an alignment");
+
+  assert_eq!(alignment.base, [rows(0, 0, 90), rows(90, 120, 270)]);
+  assert_eq!(alignment.head, [rows(0, 0, 390)]);
+  // Lined up, the rewritten line is all that differs.
+  let bounds = alignment.mask.bounds().expect("a change");
+  assert!(inside(bounds, band(0, 228, 200, 12)), "{bounds:?}");
+  assert!(alignment.mask.count() > 0);
+}
+
+#[test]
+fn a_word_changed_under_a_shift_keeps_the_alignment() {
+  let width = 200;
+  let base = text(width, 0..20);
+  let mut head = base.clone();
+  // A word of the twelfth line is rewritten, under a banner after the fifth.
+  let other = text_line(width, 77);
+  for (row, other) in head[198..216].iter_mut().zip(&other) {
+    row[60..90].copy_from_slice(&other[60..90]);
+  }
+  head.splice(90..90, block(width, 30, [200, 30, 30, 255]));
+
+  let result = diff(&base, &head);
+  let shift = result.shift.expect("a shift");
+  eprintln!(
+    "{:?}\n{:?}\n{:?}",
+    shift.segments, shift.inserted, shift.removed
+  );
+  let alignment = shift.alignment.expect("an alignment");
+
+  assert_eq!(alignment.base, [rows(0, 0, 90), rows(90, 120, 270)]);
+  let bounds = alignment.mask.bounds().expect("a change");
+  assert!(inside(bounds, band(60, 228, 30, 12)), "{bounds:?}");
+}
