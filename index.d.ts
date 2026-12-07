@@ -74,7 +74,7 @@ export interface DiffOptions {
   minShiftRows?: number
   /**
    * Line up the two images of a shift, in `shift.alignment`, and compute
-   * the mask of the rows as they are paired. Defaults to true.
+   * the mask of the rows as they are paired. Defaults to false.
    */
   alignment?: boolean
   /**
@@ -181,7 +181,8 @@ export interface ShiftAlignment {
   /**
    * The pixels that differ between the rows as they are paired, movement
    * left out: as wide as the diff's mask, `height` rows tall. Rows facing
-   * a blank hold none, and `bounds` is empty when no row does.
+   * a blank hold none. Unlike the diff's mask, it is there even when no
+   * pixel differs, for a viewer to draw either way: `bounds` is then empty.
    */
   mask: DiffMask
 }

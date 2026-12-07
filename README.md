@@ -201,7 +201,7 @@ The mask is computed again for the rows as they are paired, with the same
 threshold and noise detection as the diff's own, and what `segments` found to
 be movement is left out. Rows facing a blank have nothing to differ from: the
 blank says they are new, or gone. It costs a second scan of the rows that
-moved; `alignment: false` skips it.
+moved, so it is only done with `alignment: true`.
 
 `cargo run --release -p iris --example shifts -- DIR` reports, for pairs of
 `NAME.base.png` and `NAME.head.png` in `DIR`, how much of each diff movement
@@ -224,8 +224,8 @@ decoded, told apart by their signature.
 | `antialiasing`  | `"classic"` | `"classic"`, `"subpixel"`, or `false`                             |
 | `exactScore`    | `false`     | see below                                                         |
 | `fingerprint`   | `true`      |                                                                   |
-| `alignment`     | `true`      | Line up the images of a shift, in `shift.alignment`.              |
-| `alignedOutput` |             | Where to write the mask of the alignment, as a PNG.               |
+| `alignment`     | `false`     | line up the images of a shift, in `shift.alignment`               |
+| `alignedOutput` |             | write the mask of the alignment there, as a PNG                   |
 | `shifts`        | `true`      |                                                                   |
 | `minShiftRows`  | `4`         | fewest rows of content that must move together                    |
 | `maxPixels`     |             | reject canvases over this size, before decoding                   |

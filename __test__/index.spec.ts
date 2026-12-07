@@ -284,7 +284,10 @@ describe("diff", () => {
 
     // Lined up, the base is left blank for the banner, and the head for the
     // rows that fell off the bottom.
-    const alignment = result.shift!.alignment!;
+    const aligned = await diff(await page(null), await page(54), {
+      alignment: true,
+    });
+    const alignment = aligned.shift!.alignment!;
     expect(alignment.height).toBe(264);
     expect(alignment.base).toEqual([
       { sourceY: 0, y: 0, height: 54 },
@@ -299,17 +302,16 @@ describe("diff", () => {
 
     const output = join(scratch, "aligned.png");
     const written = await diff(await page(null), await page(54), {
+      alignment: true,
       alignedOutput: output,
     });
     expect(written.shift!.alignment!.mask.path).toBe(output);
     expect(written.shift!.alignment!.mask.data).toBeUndefined();
     expect((await readFile(output)).equals(alignment.mask.data!)).toBe(true);
 
-    const unaligned = await diff(await page(null), await page(54), {
-      alignment: false,
-    });
-    expect(unaligned.shift!.alignment).toBeUndefined();
-    expect(unaligned.shift!.segments).toEqual(result.shift!.segments);
+    // Only when asked for.
+    expect(result.shift!.alignment).toBeUndefined();
+    expect(aligned.shift!.segments).toEqual(result.shift!.segments);
 
     const without = await diff(await page(null), await page(54), {
       shifts: false,

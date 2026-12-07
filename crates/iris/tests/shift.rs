@@ -63,7 +63,11 @@ fn beside(left: &[Row], gutter: usize, right: &[Row]) -> Vec<Row> {
 }
 
 fn diff(base: &[Row], head: &[Row]) -> Comparison {
-  compare(&page(base), &page(head), &Options::default()).unwrap()
+  let options = Options {
+    alignment: true,
+    ..Options::default()
+  };
+  compare(&page(base), &page(head), &options).unwrap()
 }
 
 fn segment(x: u32, width: u32, base_y: u32, head_y: u32, height: u32) -> ShiftSegment {
@@ -729,16 +733,12 @@ fn columns_pushed_by_different_amounts_are_not_cut() {
 }
 
 #[test]
-fn alignment_can_be_turned_off() {
+fn alignment_is_off_unless_asked_for() {
   let width = 200;
   let base = text(width, 0..20);
   let mut head = base.clone();
   head.splice(90..90, block(width, 30, [200, 30, 30, 255]));
-  let options = Options {
-    alignment: false,
-    ..Options::default()
-  };
-  let result = compare(&page(&base), &page(&head), &options).unwrap();
+  let result = compare(&page(&base), &page(&head), &Options::default()).unwrap();
   assert_eq!(result.shift.expect("a shift").alignment, None);
 }
 

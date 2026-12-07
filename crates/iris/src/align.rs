@@ -132,6 +132,11 @@ struct Side<'a> {
 /// pairs the lines of a block that was rewritten.
 fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Vec<Piece>> {
   let anchors = anchors(report)?;
+  // Content that only moved sideways leaves nothing to line up, whatever
+  // the heights of the two images.
+  if anchors.iter().all(|anchor| anchor.dy() == 0) {
+    return None;
+  }
   let end = Anchor {
     base_y: base_rows,
     head_y: head_rows,
@@ -212,12 +217,7 @@ fn pieces(report: &ShiftReport, base_rows: usize, head_rows: usize) -> Option<Ve
     base_y = anchor.base_y + anchor.height;
     head_y = anchor.head_y + anchor.height;
   }
-  // Images of the same height that only hold sideways moves leave nothing
-  // blank: they are lined up as they are.
-  pieces
-    .iter()
-    .any(|piece| piece.pair().is_none())
-    .then_some(pieces)
+  Some(pieces)
 }
 
 /// Where the blocks that moved by `dy` rows, and by no column, are in the
@@ -305,10 +305,21 @@ fn holds(input: &Input, report: &ShiftReport, pieces: &[Piece]) -> bool {
 
 /// Clear columns `x0..x1` of the packed rows `bits`.
 fn clear(bits: &mut [u8], stride: usize, (x0, x1): (usize, usize)) {
+  if x0 >= x1 {
+    return;
+  }
+  // The bits to keep in the first and in the last byte the columns reach.
+  let (first, last) = (x0 / 8, (x1 - 1) / 8);
+  let before = !(0xffu8 >> (x0 % 8));
+  let after = if x1 % 8 == 0 { 0 } else { 0xffu8 >> (x1 % 8) };
   for row in bits.chunks_mut(stride) {
-    for x in x0..x1 {
-      row[x / 8] &= !(0x80 >> (x % 8));
+    if first == last {
+      row[first] &= before | after;
+      continue;
     }
+    row[first] &= before;
+    row[first + 1..last].fill(0);
+    row[last] &= after;
   }
 }
 
@@ -577,6 +588,8 @@ mod tests {
       ..segment(90, 90, 100)
     };
     assert_eq!(cut(&report(&[sideways], &[], &[]), 400, 400), None);
+    // Nor when the head image is taller for another reason.
+    assert_eq!(cut(&report(&[sideways], &[], &[]), 400, 420), None);
   }
 
   #[test]
@@ -622,5 +635,17 @@ mod tests {
     let mut bits = vec![0xffu8; 4];
     clear(&mut bits, 2, (3, 10));
     assert_eq!(bits, [0b1110_0000, 0b0011_1111, 0b1110_0000, 0b0011_1111]);
+
+    // Within one byte, up to a byte boundary, and across whole bytes.
+    let cleared = |x0, x1| {
+      let mut bits = vec![0xffu8; 4];
+      clear(&mut bits, 4, (x0, x1));
+      bits
+    };
+    assert_eq!(cleared(2, 5), [0b1100_0111, 0xff, 0xff, 0xff]);
+    assert_eq!(cleared(4, 8), [0b1111_0000, 0xff, 0xff, 0xff]);
+    assert_eq!(cleared(0, 32), [0, 0, 0, 0]);
+    assert_eq!(cleared(7, 25), [0b1111_1110, 0, 0, 0b0111_1111]);
+    assert_eq!(cleared(9, 9), [0xff; 4]);
   }
 }

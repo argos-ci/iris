@@ -56,7 +56,7 @@ pub struct JsDiffOptions {
   /// to 4.
   pub min_shift_rows: Option<u32>,
   /// Line up the two images of a shift, in `shift.alignment`, and compute
-  /// the mask of the rows as they are paired. Defaults to true.
+  /// the mask of the rows as they are paired. Defaults to false.
   pub alignment: Option<bool>,
   /// Refuse to compare when the larger width times the larger height exceeds
   /// this many pixels. Checked from the image headers, before anything is
@@ -219,7 +219,8 @@ pub struct JsShiftAlignment {
   pub head: Vec<JsAlignedRows>,
   /// The pixels that differ between the rows as they are paired, movement
   /// left out: as wide as the diff's mask, `height` rows tall. Rows facing
-  /// a blank hold none, and `bounds` is empty when no row does.
+  /// a blank hold none. Unlike the diff's mask, it is there even when no
+  /// pixel differs, for a viewer to draw either way: `bounds` is then empty.
   pub mask: JsMask,
 }
 
