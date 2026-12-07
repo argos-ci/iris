@@ -414,11 +414,8 @@ fn mask(input: &Input, report: &ShiftReport, pieces: &[Piece], height: usize) ->
       let end = ((rect.y + rect.height) as usize).min(head + piece.rows);
       if start < end {
         let rows = (piece.y + start - head) * stride..(piece.y + end - head) * stride;
-        clear(
-          &mut bits[rows],
-          stride,
-          (rect.x as usize, (rect.x + rect.width) as usize),
-        );
+        let columns = (rect.x as usize, ((rect.x + rect.width) as usize).min(width));
+        clear(&mut bits[rows], stride, columns);
       }
     }
   }

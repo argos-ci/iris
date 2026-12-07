@@ -226,10 +226,10 @@ decoded, told apart by their signature.
 | `antialiasing`  | `"classic"` | `"classic"`, `"subpixel"`, or `false`                             |
 | `exactScore`    | `false`     | see below                                                         |
 | `fingerprint`   | `true`      |                                                                   |
-| `alignment`     | `false`     | line up the images of a shift, in `shift.alignment`               |
-| `alignedOutput` |             | write the mask of the alignment there, as a PNG                   |
 | `shifts`        | `true`      |                                                                   |
 | `minShiftRows`  | `4`         | fewest rows of content that must move together                    |
+| `alignment`     | `false`     | line up the images of a shift, in `shift.alignment`               |
+| `alignedOutput` |             | write the mask of the alignment there, as a PNG                   |
 | `maxPixels`     |             | reject canvases over this size, before decoding                   |
 | `threads`       | up to 4     | for the scan, above a megapixel; the result does not depend on it |
 | `output`        |             | write the mask there instead of returning it in `mask.data`       |

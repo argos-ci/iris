@@ -852,10 +852,6 @@ fn a_word_changed_under_a_shift_keeps_the_alignment() {
 
   let result = diff(&base, &head);
   let shift = result.shift.expect("a shift");
-  eprintln!(
-    "{:?}\n{:?}\n{:?}",
-    shift.segments, shift.inserted, shift.removed
-  );
   let alignment = shift.alignment.expect("an alignment");
 
   assert_eq!(alignment.base, [rows(0, 0, 90), rows(90, 120, 270)]);

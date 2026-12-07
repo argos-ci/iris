@@ -412,8 +412,10 @@ pub fn compare(base: &Image, head: &Image, options: &Options) -> Result<Comparis
         min_rows: options.min_shift_rows as usize,
       };
       comparison.shift = shift::detect(&input);
-      if let (Some(report), true) = (&mut comparison.shift, options.alignment) {
-        report.alignment = align::align(&input, report);
+      if options.alignment {
+        if let Some(report) = &mut comparison.shift {
+          report.alignment = align::align(&input, report);
+        }
       }
     }
   }
