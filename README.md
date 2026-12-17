@@ -245,7 +245,8 @@ word. Icons are words too.
 
 A block is left to the mask when its background is not one colour, or not the
 same in both images, when most of what differs is not on a line of text, or
-when no word changed. `removed` is in the pixels of the base image, `added` and
+when no word changed. So is the rest of a page redrawn from top to bottom, past
+8 megapixels read. `removed` is in the pixels of the base image, `added` and
 `cut` in those of the head image; `hidden` is in those of the mask of
 `shift.alignment` when there is one, of `mask` otherwise.
 

@@ -23,12 +23,15 @@
 //! a border, a photo, text that moved without a word of it changing: the mask
 //! shows those better, and keeps doing so.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use crate::delta::{max_delta, within};
 use crate::mask::{Mask, Rect};
 use crate::shift::{Input, ShiftReport};
 use crate::view::View;
 
-/// Side of the cells the mask is grouped by.
+/// Side of the cells the mask is grouped by: as many columns as a byte of it.
 const CELL: usize = 8;
 /// Cells without a difference between two that still belong to one block:
 /// the lines of a paragraph are further apart than its words.
@@ -37,6 +40,12 @@ const BLOCK_GAP: usize = 3;
 const MAX_LINE_GAP: usize = 64;
 /// Most blocks to look into. Past it, the page was redrawn.
 const MAX_BLOCKS: usize = 200;
+/// Tallest text made of several blocks. Past it they are a page, not a text,
+/// and are read one by one.
+const MAX_TEXT: usize = 2000;
+/// Most pixels of the two images to read as text, all blocks together: what a
+/// page redrawn from top to bottom may cost. The mask shows the rest.
+const MAX_READ: usize = 8_000_000;
 /// How far around a block the words it cuts through are followed.
 const MARGIN: usize = 160;
 /// Colour distance, on the scale of a tier, from which a pixel is ink.
@@ -111,11 +120,10 @@ impl Rows {
 
 /// The mask a diff is read on, and where its rows come from in each image.
 struct Page<'a> {
-  mask: &'a Mask,
+  /// With movement left out.
+  mask: Cow<'a, Mask>,
   base: Rows,
   head: Rows,
-  /// Areas of the mask that are only movement.
-  hidden: &'a [Rect],
 }
 
 /// Columns and rows, the ends left out.
@@ -166,18 +174,13 @@ fn holds(rect: &Rect, x: usize, y: usize) -> bool {
 }
 
 impl Page<'_> {
-  /// Columns of `x0..x1` where the images differ in row `y`, movement left
-  /// out.
-  fn differing(&self, y: usize, x0: usize, x1: usize) -> impl Iterator<Item = usize> + '_ {
-    let row = self.mask.row(y);
-    (x0 / 8..x1.div_ceil(8))
-      .filter(|&index| row[index] != 0)
-      .flat_map(move |index| {
-        (0..8)
-          .filter(move |bit| row[index] & (0x80 >> bit) != 0)
-          .map(move |bit| index * 8 + bit)
-      })
-      .filter(move |&x| x >= x0 && x < x1 && !self.hidden.iter().any(|rect| holds(rect, x, y)))
+  /// How many columns of `x0..x1` differ in row `y`.
+  fn count(&self, y: usize, x0: usize, x1: usize) -> u64 {
+    if x0 < x1 {
+      self.mask.count_in_row(y, x0, x1 - 1)
+    } else {
+      0
+    }
   }
 
   /// Group what differs into blocks: cells of the mask no further apart
@@ -190,10 +193,9 @@ impl Page<'_> {
       let row = &mut cells[y / CELL * columns..][..columns];
       match (self.base.0[y], self.head.0[y]) {
         (Some(_), Some(_)) => {
-          if self.mask.row(y).iter().any(|&byte| byte != 0) {
-            self
-              .differing(y, 0, width)
-              .for_each(|x| row[x / CELL] = true);
+          // A byte of the mask is a cell wide.
+          for (cell, &byte) in row.iter_mut().zip(self.mask.row(y)) {
+            *cell |= byte != 0;
           }
         }
         // Rows facing a blank are in no mask, and are new or gone: what
@@ -264,44 +266,56 @@ fn paragraphs(blocks: Vec<Area>) -> Vec<Vec<Area>> {
 
 /// Mark the cells where row `y` of `view` is not plain.
 fn ink_cells(view: View, y: usize, cells: &mut [bool]) {
-  for x in 1..view.width {
-    if view.at(x, y) != view.at(x - 1, y) {
-      cells[x / CELL] = true;
-    }
+  let row = view.row(y, 0, view.width - 1);
+  let mut before = row.pixels.first().copied().unwrap_or(0);
+  for (cell, pixels) in cells.iter_mut().zip(row.pixels.chunks(CELL)) {
+    // No early exit: that is what lets it compare several at once.
+    let plain = pixels
+      .iter()
+      .fold(true, |plain, &pixel| plain & (pixel == before));
+    *cell |= !plain;
+    before = pixels[pixels.len() - 1];
+  }
+  // The edge of an image narrower than the canvas.
+  if row.zeros > 0 && before != 0 {
+    cells[row.pixels.len() / CELL] = true;
   }
 }
 
 fn merge_overlapping(mut areas: Vec<Area>) -> Vec<Area> {
-  let mut index = 0;
-  while index < areas.len() {
-    match (index + 1..areas.len()).find(|&other| areas[index].overlaps(&areas[other])) {
-      Some(other) => {
-        let other = areas.swap_remove(other);
-        areas[index] = areas[index].union(&other);
-        // It may now reach areas it was clear of, before as well as after.
-        index = 0;
-      }
-      None => index += 1,
+  let mut merged: Vec<Area> = Vec::with_capacity(areas.len());
+  while let Some(mut area) = areas.pop() {
+    // Once larger, it may reach areas it was clear of.
+    while let Some(other) = merged.iter().position(|other| area.overlaps(other)) {
+      area = area.union(&merged.swap_remove(other));
     }
+    merged.push(area);
   }
-  areas.sort_by_key(|area| (area.y0, area.x0));
-  areas
+  merged.sort_by_key(|area| (area.y0, area.x0));
+  merged
 }
 
-/// The colour most of an area has, or a shade of it, when one does.
-fn background(view: View, area: Area) -> Option<u32> {
-  let mut counts: std::collections::HashMap<u32, usize> = Default::default();
-  for y in area.y0..area.y1 {
-    let mut run = (view.at(area.x0, y), 0);
-    for x in area.x0..area.x1 {
-      let pixel = view.at(x, y);
-      if pixel != run.0 {
-        *counts.entry(run.0).or_default() += run.1;
-        run = (pixel, 0);
-      }
-      run.1 += 1;
+/// The colour most of a block has, or a shade of it, when one does.
+fn background(view: View, block: Area) -> Option<u32> {
+  let (width, height) = view.image_size();
+  // A letter or two leave little background in their own cells.
+  let area = Area {
+    x0: block.x0.saturating_sub(CELL),
+    x1: (block.x1 + CELL).min(width),
+    y0: block.y0.saturating_sub(CELL),
+    y1: (block.y1 + CELL).min(height),
+  };
+  let mut counts: HashMap<u32, usize> = Default::default();
+  let row = |y: usize| view.row(y, area.x0, area.x1 - 1).pixels;
+  let mut y = area.y0;
+  while y < area.y1 {
+    // Most rows between two lines are the same.
+    let pixels = row(y);
+    let times = (y..area.y1).take_while(|&y| row(y) == pixels).count();
+    for run in pixels.chunk_by(|a, b| a == b) {
+      *counts.entry(run[0]).or_default() += run.len() * times;
     }
-    *counts.entry(run.0).or_default() += run.1;
+    y += times;
   }
   let (&color, _) = counts
     .iter()
@@ -348,135 +362,143 @@ struct Ink<'a> {
   /// The block, and the part of the image it was looked for in.
   block: Area,
   around: Area,
-  ink: Vec<bool>,
+  /// How strong the ink of each pixel of `around` is, 0 when it has none.
+  ink: Vec<u8>,
 }
 
 impl<'a> Ink<'a> {
-  fn new(view: View<'a>, block: Area) -> Option<Self> {
+  fn new(view: View<'a>, block: Area, background: u32) -> Self {
     let (width, height) = view.image_size();
-    // A letter or two leave little background in their own cells.
-    let background = background(
-      view,
-      Area {
-        x0: block.x0.saturating_sub(CELL),
-        x1: (block.x1 + CELL).min(width),
-        y0: block.y0.saturating_sub(CELL),
-        y1: (block.y1 + CELL).min(height),
-      },
-    )?;
     let around = Area {
       x0: block.x0.saturating_sub(MARGIN),
       x1: (block.x1 + MARGIN).min(width),
       y0: block.y0.saturating_sub(MAX_LINE / 2),
       y1: (block.y1 + MAX_LINE / 2).min(height),
     };
-    let max_delta = max_delta(INK);
-    let columns = around.x1.checked_sub(around.x0)?;
-    let mut ink = Vec::with_capacity(columns * (around.y1 - around.y0));
-    for y in around.y0..around.y1 {
-      ink.extend((around.x0..around.x1).map(|x| !within(view.at(x, y), background, max_delta)));
-    }
     let mut ink = Self {
       view,
       background,
       block,
       around,
-      ink,
+      ink: vec![0; (around.x1 - around.x0) * (around.y1 - around.y0)],
     };
-    ink.drop_faint();
+    ink.find();
     ink.drop_rules();
-    Some(ink)
+    ink
   }
 
   fn at(&self, x: usize, y: usize) -> bool {
+    self.strength(x, y) > 0
+  }
+
+  fn strength(&self, x: usize, y: usize) -> u8 {
     let around = &self.around;
     self.ink[(y - around.y0) * (around.x1 - around.x0) + x - around.x0]
   }
 
-  /// Leave out what is faint next to the text of the block.
-  fn drop_faint(&mut self) {
-    let Area { x0, y0, .. } = self.around;
-    let columns = self.around.x1 - x0;
-    let strengths: Vec<f32> = (0..self.ink.len())
-      .map(|cell| {
-        if self.ink[cell] {
-          self.strength(x0 + cell % columns, y0 + cell / columns)
-        } else {
-          0.0
+  /// Columns `x0..x1` of row `y`.
+  fn row(&self, y: usize, x0: usize, x1: usize) -> &[u8] {
+    let around = &self.around;
+    let start = (y - around.y0) * (around.x1 - around.x0);
+    &self.ink[start + x0 - around.x0..start + x1 - around.x0]
+  }
+
+  /// Find what is not the background, nor faint next to the text of the
+  /// block, nor a long run of one colour: an underline joins the words above
+  /// it.
+  fn find(&mut self) {
+    let (around, block) = (self.around, self.block);
+    let columns = around.x1 - around.x0;
+    let max_delta = max_delta(INK);
+    let row = |y: usize| self.view.row(y, around.x0, around.x1 - 1).pixels;
+    // The strongest ink of the block, rules included.
+    let (mut strongest, mut rules) = (0, 0);
+    for y in around.y0..around.y1 {
+      let start = (y - around.y0) * columns;
+      let in_block = (block.y0..block.y1).contains(&y);
+      // Most rows between two lines are the same.
+      if y > around.y0 && row(y) == row(y - 1) {
+        self.ink.copy_within(start - columns..start, start);
+      } else {
+        rules = 0;
+        let mut x = around.x0;
+        for run in row(y).chunk_by(|a, b| a == b) {
+          let end = x + run.len();
+          if !within(run[0], self.background, max_delta) {
+            let strength = contrast(run[0], self.background) as u8;
+            if run.len() < RULE_WIDTH {
+              self.ink[start + x - around.x0..start + end - around.x0].fill(strength);
+            } else if x < block.x1 && end > block.x0 {
+              rules = strength.max(rules);
+            }
+          }
+          x = end;
         }
-      })
-      .collect();
-    let (block, mut strongest) = (self.block, 0.0f32);
-    for y in block.y0..block.y1 {
-      let row = (y - y0) * columns;
-      let row = &strengths[row + block.x0 - x0..row + block.x1 - x0];
-      strongest = row.iter().copied().fold(strongest, f32::max);
+      }
+      if in_block {
+        let inside = &self.ink[start + block.x0 - around.x0..start + block.x1 - around.x0];
+        strongest = inside.iter().copied().fold(strongest.max(rules), u8::max);
+      }
     }
-    for (ink, strength) in self.ink.iter_mut().zip(strengths) {
-      *ink = *ink && strength >= FAINT * strongest;
+    let faint = (FAINT * f32::from(strongest)).ceil() as u8;
+    for strength in &mut self.ink {
+      if *strength < faint {
+        *strength = 0;
+      }
     }
   }
 
-  /// Leave out the long runs of one colour: an underline joins the words
-  /// above it, and the border of a card its lines.
+  /// Leave out the sides of cards and buttons, which join the lines of a
+  /// text: what keeps its colour and its width over many rows.
   fn drop_rules(&mut self) {
-    let around = self.around;
-    let columns = around.x1 - around.x0;
+    let Area { x0, x1, y0, y1 } = self.around;
     let mut rules = Vec::new();
-    // For each column, the colour of the last row, the width of what has it
-    // there, none when that is no ink, and the row both started at.
-    let mut down: Vec<(u32, usize, usize)> = vec![(0, 0, 0); columns];
-    let mut drop_column = |x: usize, width: usize, (start, end): (usize, usize)| {
-      if width > 0 && end - start >= RULE_HEIGHT.max(width * RULE_SLENDER) {
-        rules.extend((start..end).map(|y| y * columns + x));
-      }
-    };
-    let mut across = Vec::new();
-    let rows = around.y1 - around.y0;
-    for y in 0..rows {
-      let row = self
-        .view
-        .row(around.y0 + y, around.x0, around.x1 - 1)
-        .pixels;
-      let ink = &self.ink[y * columns..][..columns];
-      let mut x = 0;
-      while x < columns {
-        let pixel = row[x];
-        let mut end = x + 1;
-        while end < columns && row[end] == pixel {
-          end += 1;
-        }
-        if ink[x] && end - x >= RULE_WIDTH {
-          across.extend((x..end).map(|x| y * columns + x));
-        }
-        let width = if ink[x] { end - x } else { 0 };
-        for (x, run) in (x..end).zip(&mut down[x..end]) {
-          if (run.0, run.1) != (pixel, width) {
-            drop_column(x, run.1, (run.2, y));
-            *run = (pixel, width, y);
+    // One as tall as a rule has to be is on one of these rows.
+    for y in (y0 + RULE_HEIGHT - 1..y1).step_by(RULE_HEIGHT) {
+      let mut start = x0;
+      for run in self.view.row(y, x0, x1 - 1).pixels.chunk_by(|a, b| a == b) {
+        let end = start + run.len();
+        let widest = (y1 - y0) / RULE_SLENDER;
+        if run.len() <= widest && self.at(start, y) {
+          let same = |y: &usize| {
+            let wide = self
+              .view
+              .row(*y, start.max(x0 + 1) - 1, end.min(x1 - 1))
+              .pixels;
+            let at = usize::from(start > x0);
+            wide[at..at + run.len()] == *run
+              && (at == 0 || wide[0] != run[0])
+              && (end == x1 || wide[wide.len() - 1] != run[0])
+          };
+          let top = (y0..y).rev().take_while(same).last().unwrap_or(y);
+          let bottom = (y..y1).take_while(same).last().unwrap_or(y) + 1;
+          if bottom - top >= RULE_HEIGHT.max(run.len() * RULE_SLENDER) {
+            rules.push(Area {
+              x0: start,
+              x1: end,
+              y0: top,
+              y1: bottom,
+            });
           }
         }
-        x = end;
+        start = end;
       }
     }
-    for (x, &(_, width, start)) in down.iter().enumerate() {
-      drop_column(x, width, (start, rows));
+    for rule in rules {
+      for y in rule.y0..rule.y1 {
+        let start = (y - y0) * (x1 - x0);
+        self.ink[start + rule.x0 - x0..start + rule.x1 - x0].fill(0);
+      }
     }
-    for cell in rules.into_iter().chain(across) {
-      self.ink[cell] = false;
-    }
-  }
-
-  /// How strong the ink of a pixel is, from 0 to 1.
-  fn strength(&self, x: usize, y: usize) -> f32 {
-    contrast(self.view.at(x, y), self.background) as f32 / 255.0
   }
 
   /// The lines of the block: rows with ink in its columns, between rows
   /// without.
   fn lines(&self) -> Option<Vec<Line>> {
-    let has_ink =
-      |y: usize| (self.block.x0..self.block.x1.min(self.around.x1)).any(|x| self.at(x, y));
+    let has_ink = |y: usize| {
+      let row = self.row(y, self.block.x0, self.block.x1);
+      row.iter().any(|&strength| strength > 0)
+    };
     let (mut y0, mut y1) = (self.block.y0, self.block.y1.min(self.around.y1));
     while y0 > self.around.y0 && has_ink(y0) && has_ink(y0 - 1) {
       y0 -= 1;
@@ -520,43 +542,34 @@ impl<'a> Ink<'a> {
   }
 
   fn line(&self, y0: usize, y1: usize) -> Line {
-    let columns: Vec<bool> = (self.around.x0..self.around.x1)
-      .map(|x| (y0..y1).any(|y| self.at(x, y)))
-      .collect();
-    let strongest = |x: usize| {
-      (y0..y1)
-        .filter(|&y| self.at(x, y))
-        .map(|y| self.strength(x, y))
-        .fold(0.0, f32::max)
-    };
-    let mut letters: Vec<Letters> = Vec::new();
-    for (x, _) in columns.iter().enumerate().filter(|(_, &ink)| ink) {
-      let x = self.around.x0 + x;
-      match letters.last_mut() {
-        Some(last) if last.x1 == x => last.x1 = x + 1,
-        _ => letters.push(Letters {
-          x0: x,
-          x1: x + 1,
-          free: (0.0, 0.0),
-        }),
+    let (x0, x1) = (self.around.x0, self.around.x1);
+    // The strongest ink of each column.
+    let mut columns = vec![0u8; x1 - x0];
+    for y in y0..y1 {
+      for (strongest, &strength) in columns.iter_mut().zip(self.row(y, x0, x1)) {
+        *strongest = strength.max(*strongest);
       }
     }
-    let solid = letters
-      .iter()
-      .flat_map(|letters| letters.x0..letters.x1)
-      .map(strongest)
-      .fold(0.0, f32::max);
-    for letters in &mut letters {
-      letters.free = (
-        1.0 - strongest(letters.x0) / solid,
-        1.0 - strongest(letters.x1 - 1) / solid,
-      );
+    let solid = columns.iter().copied().max().unwrap_or(0).max(1);
+    let free = |x: usize| 1.0 - f32::from(columns[x]) / f32::from(solid);
+    let mut letters = Vec::new();
+    let mut start = 0;
+    for run in columns.chunk_by(|&a, &b| (a > 0) == (b > 0)) {
+      let end = start + run.len();
+      if run[0] > 0 {
+        letters.push(Letters {
+          x0: x0 + start,
+          x1: x0 + end,
+          free: (free(start), free(end - 1)),
+        });
+      }
+      start = end;
     }
     Line { y0, y1, letters }
   }
 
   /// The words of `line` the block reaches, cut at gaps over `gap`.
-  fn words(&self, line: &Line, gap: f32) -> Vec<Word> {
+  fn words(&self, line: &Line, gap: f32) -> Vec<Place> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (index, letters) in line.letters.iter().enumerate() {
       match spans.last_mut() {
@@ -567,7 +580,7 @@ impl<'a> Ink<'a> {
     let mut areas: Vec<Area> = spans
       .into_iter()
       .filter_map(|(x0, x1)| {
-        let has_ink = |y: &usize| (x0..x1).any(|x| self.at(x, *y));
+        let has_ink = |y: &usize| self.row(*y, x0, x1).iter().any(|&strength| strength > 0);
         let y0 = (line.y0..line.y1).find(has_ink)?;
         let y1 = (y0..line.y1).rfind(has_ink)? + 1;
         Some(Area { x0, x1, y0, y1 })
@@ -586,7 +599,10 @@ impl<'a> Ink<'a> {
     areas
       .into_iter()
       .filter(|area| area.x0 < self.block.x1 && area.x1 > self.block.x0)
-      .map(|area| Word::new(self, area, (y0, y1)))
+      .map(|area| Place {
+        area,
+        line: (y0, y1),
+      })
       .collect()
   }
 }
@@ -606,11 +622,17 @@ fn ink_of(pixel: u32, background: u32) -> [i32; 3] {
   [0, 1, 2].map(|channel| pixel[channel] - background[channel])
 }
 
-/// A word of one image.
-struct Word {
+/// Where a word is in its image.
+#[derive(Clone, Copy)]
+struct Place {
   area: Area,
   /// Rows of the line it is on: words are marked at one height along it.
   line: (usize, usize),
+}
+
+/// A word of one image.
+struct Word {
+  place: Place,
   /// Ink of every three pixels in a row, for each pixel of the word and two
   /// on either side: where a letter sits within a pixel barely changes it.
   ink: Vec<[i32; 3]>,
@@ -624,7 +646,8 @@ struct Word {
 const PAD: usize = 2;
 
 impl Word {
-  fn new(source: &Ink, area: Area, line: (usize, usize)) -> Self {
+  fn new(source: &Ink, place: Place) -> Self {
+    let area = place.area;
     let stride = area.x1 - area.x0 + 2 * PAD;
     let mut ink = Vec::with_capacity(stride * (area.y1 - area.y0));
     let mut solid = 1;
@@ -645,8 +668,7 @@ impl Word {
       }));
     }
     Self {
-      area,
-      line,
+      place,
       ink,
       solid,
       total,
@@ -654,31 +676,29 @@ impl Word {
   }
 
   fn size(&self) -> (usize, usize) {
-    let area = &self.area;
+    let area = &self.place.area;
     (area.x1 - area.x0, area.y1 - area.y0)
   }
 
-  /// How far the two words are from being the same: the most ink missing
-  /// over three pixels in a row, in pixels of solid ink, where the two are
-  /// best laid over each other. Infinite when their sizes differ.
-  fn distance(&self, other: &Word) -> f32 {
+  /// Whether one word laid over the other covers it, where they fit best: no
+  /// more ink missing over three pixels in a row than [`SAME_WORD`], in pixels
+  /// of solid ink.
+  fn covers(&self, other: &Word) -> bool {
     let ((width, height), (other_width, other_height)) = (self.size(), other.size());
     if width.abs_diff(other_width) > 1 || height.abs_diff(other_height) > 1 {
-      return f32::INFINITY;
+      return false;
     }
-    let solid = self.solid.max(other.solid);
-    let mut best = i32::MAX;
-    for dy in [0, -1, 1] {
-      for dx in [0, -1, 1] {
-        best = best.min(self.missing(other, dx, dy, best));
-      }
-    }
-    best as f32 / solid as f32
+    let most = (SAME_WORD * self.solid.max(other.solid) as f32) as i32;
+    [0, -1, 1].into_iter().any(|dy| {
+      [0, -1, 1]
+        .into_iter()
+        .any(|dx| self.fits(other, dx, dy, most))
+    })
   }
 
-  /// The most ink missing with `other` moved by `dx` and `dy`, or more than
-  /// `limit`.
-  fn missing(&self, other: &Word, dx: isize, dy: isize, limit: i32) -> i32 {
+  /// Whether no more than `most` ink is missing with `other` moved by `dx`
+  /// and `dy`.
+  fn fits(&self, other: &Word, dx: isize, dy: isize, most: i32) -> bool {
     let ((width, height), (other_width, other_height)) = (self.size(), other.size());
     let at = |word: &Word, width: usize, height: usize, x: isize, y: isize| {
       let stride = width + 2 * PAD;
@@ -688,20 +708,13 @@ impl Word {
       }
       word.ink[y as usize * stride + x as usize]
     };
-    let mut worst = 0;
-    for y in -1..=height.max(other_height) as isize {
-      for x in -2..width.max(other_width) as isize + 2 {
+    (-1..=height.max(other_height) as isize).all(|y| {
+      (-2..width.max(other_width) as isize + 2).all(|x| {
         let a = at(self, width, height, x, y);
         let b = at(other, other_width, other_height, x - dx, y - dy);
-        for channel in 0..3 {
-          worst = worst.max((a[channel] - b[channel]).abs());
-        }
-      }
-      if worst >= limit {
-        return worst;
-      }
-    }
-    worst
+        (0..3).all(|channel| (a[channel] - b[channel]).abs() <= most)
+      })
+    })
   }
 
   /// How much more ink one of the two words has than the other, in the
@@ -714,7 +727,7 @@ impl Word {
   }
 
   fn same(&self, other: &Word) -> bool {
-    self.distance(other) <= SAME_WORD && self.fading(other) <= SAME_INK
+    self.fading(other) <= SAME_INK && self.covers(other)
   }
 }
 
@@ -804,10 +817,10 @@ fn unmatched(base: &[Word], head: &[Word]) -> Option<(Vec<Gone>, Vec<usize>)> {
 fn explains(page: &Page, block: Area, lines: &[Area]) -> bool {
   let (mut total, mut explained) = (0u64, 0u64);
   for y in block.y0..block.y1 {
-    total += page.differing(y, block.x0, block.x1).count() as u64;
+    total += page.count(y, block.x0, block.x1);
     for line in lines.iter().filter(|line| (line.y0..line.y1).contains(&y)) {
       let (x0, x1) = (line.x0.max(block.x0), line.x1.min(block.x1));
-      explained += page.differing(y, x0, x1.max(x0)).count() as u64;
+      explained += page.count(y, x0, x1);
     }
   }
   (total - explained) as f64 <= UNEXPLAINED * total as f64
@@ -820,6 +833,7 @@ fn read_block(
   head: View,
   block: Area,
   moved: &Moved,
+  left: &mut usize,
 ) -> Option<WordChange> {
   // Rows facing a blank are new or gone, and the blank says so.
   if (block.y0..block.y1).all(|y| page.base.0[y].is_none() || page.head.0[y].is_none()) {
@@ -835,54 +849,60 @@ fn read_block(
     area.y1 = area.y1.min(height);
     (area.x0 < area.x1 && area.y0 < area.y1).then_some(area)
   };
-  let base_ink = Ink::new(base, cut(base, side(&page.base)?)?)?;
-  let head_ink = Ink::new(head, cut(head, side(&page.head)?)?)?;
-  if !within(base_ink.background, head_ink.background, max_delta(0.02)) {
+  let base_block = cut(base, side(&page.base)?)?;
+  let head_block = cut(head, side(&page.head)?)?;
+  let size = |area: &Area| (area.x1 - area.x0) * (area.y1 - area.y0);
+  *left = left.checked_sub(size(&base_block) + size(&head_block))?;
+  // Before looking for ink: a picture has no background, and costs more.
+  let base_background = background(base, base_block)?;
+  let head_background = background(head, head_block)?;
+  if !within(base_background, head_background, max_delta(0.02)) {
     return None;
   }
+  let base_ink = Ink::new(base, base_block, base_background);
+  let head_ink = Ink::new(head, head_block, head_background);
   let (base_lines, head_lines) = (base_ink.lines()?, head_ink.lines()?);
   let gap = word_gap(&base_lines.iter().chain(&head_lines).collect::<Vec<_>>());
-  let words = |ink: &Ink, lines: &[Line]| -> Vec<Word> {
+  let places = |ink: &Ink, lines: &[Line]| -> Vec<Place> {
     lines.iter().flat_map(|line| ink.words(line, gap)).collect()
   };
-  let mut base_words = words(&base_ink, &base_lines);
-  let mut head_words = words(&head_ink, &head_lines);
+  let mut base_places = places(&base_ink, &base_lines);
+  let mut head_places = places(&head_ink, &head_lines);
   let width = page.mask.width() as usize;
-  let mut lines = marked(&base_words, &page.base, block, width);
-  lines.extend(marked(&head_words, &page.head, block, width));
+  let mut lines = marked(&base_places, &page.base, block, width);
+  lines.extend(marked(&head_places, &page.head, block, width));
   let lines = merge_overlapping(lines);
   if !explains(page, block, &lines) {
     return None;
   }
   // What moved is accounted for already, and is no part of this text.
-  let stayed = |word: &Word, moved: &[Rect]| {
-    let (x, y) = (
-      (word.area.x0 + word.area.x1) / 2,
-      (word.area.y0 + word.area.y1) / 2,
-    );
+  let stayed = |place: &Place, moved: &[Rect]| {
+    let area = &place.area;
+    let (x, y) = ((area.x0 + area.x1) / 2, (area.y0 + area.y1) / 2);
     !moved.iter().any(|rect| holds(rect, x, y))
   };
-  base_words.retain(|word| stayed(word, &moved.base));
-  head_words.retain(|word| stayed(word, &moved.head));
+  base_places.retain(|place| stayed(place, &moved.base));
+  head_places.retain(|place| stayed(place, &moved.head));
+  let words = |ink: &Ink, places: &[Place]| -> Vec<Word> {
+    places.iter().map(|&place| Word::new(ink, place)).collect()
+  };
+  let base_words = words(&base_ink, &base_places);
+  let head_words = words(&head_ink, &head_places);
   let (removed, added) = unmatched(&base_words, &head_words)?;
 
   // A word whose pixels are all where they were has not changed, whatever
   // it was matched with.
-  let differs = |word: &Word, rows: &Rows| {
+  let differs = |word: &Place, rows: &Rows| {
     (block.y0..block.y1).any(|y| match rows.0[y] {
       Some(source) if (word.area.y0..word.area.y1).contains(&source) => {
         let alone = page.base.0[y].is_none() || page.head.0[y].is_none();
-        alone
-          || page
-            .differing(y, word.area.x0, word.area.x1)
-            .next()
-            .is_some()
+        alone || page.count(y, word.area.x0, word.area.x1) > 0
       }
       _ => false,
     })
   };
   // Words in a row are one change.
-  let pick = |words: &[Word], indices: &[usize], rows: &Rows| -> Vec<Rect> {
+  let pick = |words: &[Place], indices: &[usize], rows: &Rows| -> Vec<Rect> {
     let mut phrases: Vec<(usize, Area)> = Vec::new();
     for &index in indices {
       let word = &words[index];
@@ -911,14 +931,14 @@ fn read_block(
   let cut = cuts(
     removed
       .iter()
-      .filter(|&&(index, _)| differs(&base_words[index], &page.base))
+      .filter(|&&(index, _)| differs(&base_places[index], &page.base))
       .map(|&(_, before)| before),
     &added,
-    &head_words,
+    &head_places,
   );
   let removed: Vec<usize> = removed.iter().map(|&(index, _)| index).collect();
-  let removed = pick(&base_words, &removed, &page.base);
-  let added = pick(&head_words, &added, &page.head);
+  let removed = pick(&base_places, &removed, &page.base);
+  let added = pick(&head_places, &added, &page.head);
   if removed.is_empty() && added.is_empty() {
     return None;
   }
@@ -933,7 +953,7 @@ fn read_block(
 
 /// Where words are gone from a text, in the words it has left: before each of
 /// `positions`, unless one of the `added` words is there instead.
-fn cuts(positions: impl Iterator<Item = usize>, added: &[usize], head: &[Word]) -> Vec<Rect> {
+fn cuts(positions: impl Iterator<Item = usize>, added: &[usize], head: &[Place]) -> Vec<Rect> {
   let is_new = |index: usize| added.binary_search(&index).is_ok();
   let mut cuts = Vec::new();
   let mut last = None;
@@ -972,7 +992,7 @@ fn cuts(positions: impl Iterator<Item = usize>, added: &[usize], head: &[Word]) 
 
 /// The rows and columns of the mask the words of an image are on, line by
 /// line.
-fn marked(words: &[Word], rows: &Rows, block: Area, width: usize) -> Vec<Area> {
+fn marked(words: &[Place], rows: &Rows, block: Area, width: usize) -> Vec<Area> {
   let mut lines: Vec<Area> = Vec::new();
   for word in words {
     let (y0, y1) = word.line;
@@ -992,6 +1012,8 @@ fn marked(words: &[Word], rows: &Rows, block: Area, width: usize) -> Vec<Area> {
       let start = block.y0.saturating_sub(MAX_LINE);
       let end = (block.y1 + MAX_LINE).min(rows.0.len());
       let y0 = (start..end).find(inside)?;
+      let past = |y: &usize| rows.0[*y].is_some_and(|y| y >= line.y1);
+      let end = (y0..end).find(past).unwrap_or(end);
       let y1 = (y0..end).rfind(inside)? + 1;
       // With the pixel around a letter that rendering it anew may reach.
       Some(Area {
@@ -1030,17 +1052,18 @@ pub(crate) fn detect(input: &Input, report: Option<&ShiftReport>) -> Vec<WordCha
         Rows(sources)
       };
       Page {
-        mask: &alignment.mask,
+        mask: Cow::Borrowed(&alignment.mask),
         base: rows(&alignment.base),
         head: rows(&alignment.head),
-        hidden: &[],
       }
     }
     None => Page {
-      mask: input.mask,
+      mask: match report {
+        Some(report) => Cow::Owned(input.mask.without(&report.hidden)),
+        None => Cow::Borrowed(input.mask),
+      },
       base: in_place(&input.base),
       head: in_place(&input.head),
-      hidden: report.map_or(&[], |report| &report.hidden),
     },
   };
   let mut moved = Moved::default();
@@ -1060,7 +1083,15 @@ pub(crate) fn detect(input: &Input, report: Option<&ShiftReport>) -> Vec<WordCha
   if blocks.len() > MAX_BLOCKS {
     return Vec::new();
   }
-  let read = |block: Area| read_block(&page, input.base, input.head, block, &moved);
+  let mut left = MAX_READ;
+  let mut read = |block: Area| {
+    let (width, height) = (block.x1 - block.x0, block.y1 - block.y0);
+    // Taller than a line and that slender, it is a rule.
+    if height > MAX_LINE.max(width * RULE_SLENDER) {
+      return None;
+    }
+    read_block(&page, input.base, input.head, block, &moved, &mut left)
+  };
   let changes: Vec<WordChange> = paragraphs(blocks)
     .into_iter()
     .flat_map(|paragraph| {
@@ -1068,11 +1099,12 @@ pub(crate) fn detect(input: &Input, report: Option<&ShiftReport>) -> Vec<WordCha
         .iter()
         .copied()
         .reduce(|a, b| a.union(&b))
-        .and_then(read);
+        .filter(|whole| paragraph.len() == 1 || whole.y1 - whole.y0 <= MAX_TEXT)
+        .and_then(&mut read);
       match whole {
         Some(change) => vec![change],
         // Not one text, but some of it may be.
-        None if paragraph.len() > 1 => paragraph.into_iter().filter_map(read).collect(),
+        None if paragraph.len() > 1 => paragraph.into_iter().filter_map(&mut read).collect(),
         None => Vec::new(),
       }
     })
@@ -1186,8 +1218,10 @@ mod tests {
   /// Words told apart by their width.
   fn text(widths: &[usize]) -> Vec<Word> {
     let word = |&width: &usize| Word {
-      area: area(0, width, 0, 1),
-      line: (0, 1),
+      place: Place {
+        area: area(0, width, 0, 1),
+        line: (0, 1),
+      },
       ink: vec![[300; 3]; width + 2 * PAD],
       solid: 100,
       total: [100 * width as i64; 3],
@@ -1217,12 +1251,9 @@ mod tests {
   #[test]
   fn tells_where_words_are_gone_from() {
     // "aa bb" over "cc".
-    let word = |x0: usize, line: (usize, usize)| Word {
+    let word = |x0: usize, line: (usize, usize)| Place {
       area: area(x0, x0 + 20, line.0, line.1),
       line,
-      ink: vec![],
-      solid: 0,
-      total: [0; 3],
     };
     let head = [word(10, (0, 16)), word(36, (0, 16)), word(10, (20, 36))];
     let found = |positions: &[usize], added: &[usize]| {
