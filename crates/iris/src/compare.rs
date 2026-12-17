@@ -7,6 +7,7 @@ use crate::mask::{Extent, Mask};
 use crate::options::{Options, MAX_TIERS};
 use crate::shift::{self, ShiftReport};
 use crate::view::{View, CHUNK};
+use crate::words::{self, WordChange};
 
 /// What one [`Tier`](crate::Tier) saw.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +44,8 @@ pub struct Comparison {
   pub fingerprint: Option<String>,
   /// Content that moved rather than changed, when there is any.
   pub shift: Option<ShiftReport>,
+  /// Texts some words of which changed, when asked for and the images differ.
+  pub words: Option<Vec<WordChange>>,
 }
 
 /// Everything one pass over the two images collects.
@@ -378,6 +381,7 @@ pub fn compare(base: &Image, head: &Image, options: &Options) -> Result<Comparis
     mask: None,
     fingerprint: None,
     shift: None,
+    words: None,
   };
 
   let Some((rank, index)) = selected else {
@@ -398,7 +402,7 @@ pub fn compare(base: &Image, head: &Image, options: &Options) -> Result<Comparis
   if options.fingerprint {
     comparison.fingerprint = Some(mask.fingerprint());
   }
-  if options.shifts {
+  if options.shifts || options.words {
     if let Some(raw_rows) = scan.raw_rows {
       let input = shift::Input {
         base: base_view,
@@ -411,11 +415,16 @@ pub fn compare(base: &Image, head: &Image, options: &Options) -> Result<Comparis
         noise,
         min_rows: options.min_shift_rows as usize,
       };
-      comparison.shift = shift::detect(&input);
+      if options.shifts {
+        comparison.shift = shift::detect(&input);
+      }
       if options.alignment {
         if let Some(report) = &mut comparison.shift {
           report.alignment = align::align(&input, report);
         }
+      }
+      if options.words {
+        comparison.words = Some(words::detect(&input, comparison.shift.as_ref()));
       }
     }
   }
