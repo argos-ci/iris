@@ -211,6 +211,57 @@ already there stays.
 `NAME.base.png` and `NAME.head.png` in `DIR`, how much of each diff movement
 explains.
 
+### Words
+
+Change one word of a paragraph and every word after it moves, some of them to
+the next line. The mask marks the rest of the paragraph, the old text and the
+new one over each other, and neither can be read. With `words: true`, the diff
+also says which words changed, the way a text diff does:
+
+```ts
+words: [
+  {
+    // Words the head image no longer has, in the base image.
+    removed: [{ x: 283, y: 141, width: 421, height: 28 }],
+    // Words the base image did not have, in the head image.
+    added: [{ x: 283, y: 141, width: 323, height: 28 }],
+    // Where removed words were in the head image when none replaced them: the
+    // space now left between two words.
+    cut: [],
+    // The lines of this text in the mask: leave them out of it, and mark the
+    // words instead.
+    hidden: [{ x: 47, y: 140, width: 843, height: 30 } /* … */],
+  },
+];
+```
+
+Nothing reads the text. What is left of the mask once movement is set aside is
+grouped into blocks; each is cut into lines and words at the gaps in its ink,
+and the words of the two images are matched in reading order. Two words are the
+same when moving the ink of one by less than a pixel gives the other: browsers
+draw a word at another fraction of a pixel where it lands. A word of another
+colour or weight is another word, and so is one that gains or loses its
+underline, or sits higher or lower on its line. Icons are words too. A progress
+bar between two words is not, nor is text almost the colour of its background:
+`hidden` leaves them out, and the mask still shows them.
+
+A block is left to the mask when its background is not one colour, or not the
+same in both images, when most of what differs is not on a line of text, or
+when no word changed. So is the rest of a page redrawn from top to bottom, past
+16 megapixels read around the changes or 250,000 pairs of words compared: an
+empty `words` does not say that no text changed.
+
+`removed` is in the pixels of the base image, `added` and `cut` in those of the
+head image; `hidden` is in those of the mask of `shift.alignment` when there is
+one, of `mask` otherwise.
+
+Text without spaces, as Chinese and Japanese are written, has no words to tell
+apart: whole stretches of it are marked around a change. In a column of numbers,
+one that another row had reads as text that moved.
+
+`cargo run --release -p iris --example words -- DIR` prints what it finds for
+pairs of `NAME.base.png` and `NAME.head.png` in `DIR`, and what it costs.
+
 ## API
 
 ```ts
@@ -231,6 +282,7 @@ decoded, told apart by their signature.
 | `shifts`        | `true`      |                                                                   |
 | `minShiftRows`  | `4`         | fewest rows of content that must move together                    |
 | `alignment`     | `false`     | line up the images of a shift, in `shift.alignment`               |
+| `words`         | `false`     | tell which words changed, in `words`                              |
 | `alignedOutput` |             | write the mask of the alignment there, as a PNG; turns it on      |
 | `maxPixels`     |             | reject canvases over this size, before decoding                   |
 | `threads`       | up to 4     | for the scan, above a megapixel; the result does not depend on it |

@@ -1,5 +1,6 @@
 use std::io::Cursor;
 
+use crate::align::clear;
 use crate::error::{Error, Result};
 use crate::image::Image;
 
@@ -160,6 +161,23 @@ impl Mask {
     &self.bits[y * self.stride..][..self.stride]
   }
 
+  /// The mask without what it marks in `areas`.
+  pub(crate) fn without(&self, areas: &[Rect]) -> Self {
+    let mut bits = self.bits.clone();
+    for area in areas {
+      let rows = area.y as usize..((area.y + area.height).min(self.height) as usize);
+      let columns = (
+        area.x as usize,
+        (area.x + area.width).min(self.width) as usize,
+      );
+      if !rows.is_empty() && columns.0 < columns.1 {
+        let rows = rows.start * self.stride..rows.end * self.stride;
+        clear(&mut bits[rows], self.stride, columns);
+      }
+    }
+    Self::from_rows(self.width, self.height, bits)
+  }
+
   /// Number of differing pixels of row `y` within columns `x0..=x1`.
   pub(crate) fn count_in_row(&self, y: usize, x0: usize, x1: usize) -> u64 {
     let row = self.row(y);
@@ -284,6 +302,21 @@ impl Extent {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn leaves_areas_out() {
+    let mask = Mask::from_fn(20, 4, |_, _| true);
+    let area = |x, y, width, height| Rect {
+      x,
+      y,
+      width,
+      height,
+    };
+    // The last two reach past the edges.
+    let left = mask.without(&[area(3, 1, 10, 1), area(18, 3, 9, 9), area(30, 0, 5, 5)]);
+    let is_out = |x, y| (y == 1 && (3..13).contains(&x)) || (y == 3 && x >= 18);
+    assert_eq!(left, Mask::from_fn(20, 4, |x, y| !is_out(x, y)));
+  }
 
   #[test]
   fn tracks_count_and_bounds() {

@@ -335,7 +335,7 @@ fn faces(input: &Input, report: &ShiftReport, base: usize, head: usize, rows: us
 }
 
 /// Clear columns `x0..x1` of the packed rows `bits`.
-fn clear(bits: &mut [u8], stride: usize, (x0, x1): (usize, usize)) {
+pub(crate) fn clear(bits: &mut [u8], stride: usize, (x0, x1): (usize, usize)) {
   if x0 >= x1 {
     return;
   }

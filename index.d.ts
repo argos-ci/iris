@@ -79,6 +79,11 @@ export interface DiffOptions {
    */
   alignment?: boolean
   /**
+   * Tell which words changed, in the parts of the diff that are text, in
+   * `words`. Defaults to false.
+   */
+  words?: boolean
+  /**
    * Refuse to compare when the larger width times the larger height exceeds
    * this many pixels. Checked from the image headers, before anything is
    * decoded. A comparison holds both images, 4 bytes a pixel each, and a
@@ -127,6 +132,11 @@ export interface DiffResult {
   mask?: DiffMask
   /** Content that moved rather than changed, when there is any. */
   shift?: Shift
+  /**
+   * Texts some words of which changed, top to bottom. Only there when asked
+   * for, with `words`.
+   */
+  words?: Array<WordChange>
 }
 
 /**
@@ -230,4 +240,28 @@ export interface TierResult {
   score: number
   /** Whether the score reaches the tier's floor. */
   reported: boolean
+}
+
+/** A text of which some words changed, as a text diff would tell. */
+export interface WordChange {
+  /**
+   * Where the mask marks this text, line by line: leave these areas out of
+   * it and mark the words instead. A line is in several where something
+   * that is no word differs between two of them. In the mask of
+   * `shift.alignment` when there is one, in the diff's own otherwise. They
+   * never overlap.
+   */
+  hidden: Array<Rect>
+  /**
+   * Words of the base image the head image no longer has. Words in a row
+   * are one rectangle.
+   */
+  removed: Array<Rect>
+  /** Words of the head image the base image did not have. */
+  added: Array<Rect>
+  /**
+   * Where `removed` words were in the head image, when none took their
+   * place: the space between the words now on either side.
+   */
+  cut: Array<Rect>
 }

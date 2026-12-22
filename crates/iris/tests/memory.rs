@@ -169,6 +169,37 @@ fn comparing_takes_a_fraction_of_a_byte_per_pixel() {
 }
 
 #[test]
+fn telling_words_takes_what_it_reads() {
+  let _serial = exclusive();
+  let (width, height) = (1500, 2000);
+  let pixels = (width * height) as usize;
+  let words = Options {
+    words: true,
+    ..options(Antialiasing::Classic)
+  };
+
+  let (base, head) = (page(width, height, 0), changed_page(width, height));
+  let (result, used) = peak(|| compare(&base, &head, &words).unwrap());
+  assert!(result.words.is_some());
+  assert_within("words, a page", used, pixels, 2.5);
+
+  // Every pixel of a picture has a colour of its own: they are not all
+  // counted before it is told from text.
+  let picture = |seed: u32| {
+    image_from_fn(width, height, |x, y| {
+      let [r, g, b, _] = (y * width + x + seed)
+        .wrapping_mul(0x9e37_79b1)
+        .to_ne_bytes();
+      [r, g, b, 255]
+    })
+  };
+  let (base, head) = (picture(0), picture(77));
+  let (result, used) = peak(|| compare(&base, &head, &words).unwrap());
+  assert_eq!(result.words, Some(vec![]));
+  assert_within("words, a picture", used, pixels, 0.8);
+}
+
+#[test]
 fn images_of_different_sizes_are_not_copied_onto_the_canvas() {
   let _serial = exclusive();
   // One wider, the other taller: both would need padding.

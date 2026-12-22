@@ -4,7 +4,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use iris::{
   compare_buffers, compare_files, fingerprint_png, AlignedRows, Antialiasing, Comparison, Mask,
-  Options, Rect, Tier,
+  Options, Rect, Tier, WordChange,
 };
 use napi::bindgen_prelude::{Buffer, Either, Object, ToNapiValue};
 use napi::Env;
@@ -59,6 +59,9 @@ pub struct JsDiffOptions {
   /// the mask of the rows as they are paired. Defaults to false, or to true
   /// when `alignedOutput` is given.
   pub alignment: Option<bool>,
+  /// Tell which words changed, in the parts of the diff that are text, in
+  /// `words`. Defaults to false.
+  pub words: Option<bool>,
   /// Refuse to compare when the larger width times the larger height exceeds
   /// this many pixels. Checked from the image headers, before anything is
   /// decoded. A comparison holds both images, 4 bytes a pixel each, and a
@@ -132,6 +135,7 @@ fn build_options(js: Option<JsDiffOptions>) -> napi::Result<(Options, Outputs)> 
   }
   // Saying where to write the aligned mask asks for it.
   options.alignment = js.alignment.unwrap_or(js.aligned_output.is_some());
+  options.words = js.words.unwrap_or(false);
   if let Some(max_pixels) = js.max_pixels {
     options.max_pixels = Some(max_pixels.max(0.0) as u64);
   }
@@ -262,6 +266,37 @@ pub struct JsShift {
   pub alignment: Option<JsShiftAlignment>,
 }
 
+/// A text of which some words changed, as a text diff would tell.
+#[napi(object, js_name = "WordChange")]
+pub struct JsWordChange {
+  /// Where the mask marks this text, line by line: leave these areas out of
+  /// it and mark the words instead. A line is in several where something
+  /// that is no word differs between two of them. In the mask of
+  /// `shift.alignment` when there is one, in the diff's own otherwise. They
+  /// never overlap.
+  pub hidden: Vec<JsRect>,
+  /// Words of the base image the head image no longer has. Words in a row
+  /// are one rectangle.
+  pub removed: Vec<JsRect>,
+  /// Words of the head image the base image did not have.
+  pub added: Vec<JsRect>,
+  /// Where `removed` words were in the head image, when none took their
+  /// place: the space between the words now on either side.
+  pub cut: Vec<JsRect>,
+}
+
+impl From<WordChange> for JsWordChange {
+  fn from(change: WordChange) -> Self {
+    let rects = |rects: Vec<Rect>| rects.into_iter().map(JsRect::from).collect();
+    Self {
+      hidden: rects(change.hidden),
+      removed: rects(change.removed),
+      added: rects(change.added),
+      cut: rects(change.cut),
+    }
+  }
+}
+
 #[napi(object, js_name = "DiffResult")]
 pub struct JsDiffResult {
   /// Share of the image that differs, 0 when the images are the same.
@@ -284,6 +319,9 @@ pub struct JsDiffResult {
   pub mask: Option<JsMask>,
   /// Content that moved rather than changed, when there is any.
   pub shift: Option<JsShift>,
+  /// Texts some words of which changed, top to bottom. Only there when asked
+  /// for, with `words`.
+  pub words: Option<Vec<JsWordChange>>,
 }
 
 /// A mask encoded as a PNG, ready to cross into JavaScript.
@@ -364,6 +402,9 @@ fn into_js(outcome: Outcome) -> JsDiffResult {
       .collect(),
     fingerprint: comparison.fingerprint,
     mask,
+    words: comparison
+      .words
+      .map(|words| words.into_iter().map(Into::into).collect()),
     shift: comparison.shift.map(|shift| JsShift {
       segments: shift
         .segments
