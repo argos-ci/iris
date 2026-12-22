@@ -1,6 +1,7 @@
 //! Which words changed, on captures of real browsers: `fixtures/words` holds
-//! pages rendered by Chromium, on Linux but for `paragraph-subpixel`, on
-//! macOS, which draws letters at fractions of a pixel.
+//! pages rendered by Chromium, on Linux but for `edge`, `tall-column` and
+//! `paragraph-subpixel`, on macOS, which draws letters at fractions of a
+//! pixel.
 
 use std::path::{Path, PathBuf};
 
@@ -131,6 +132,67 @@ fn a_word_of_another_colour_changed() {
   let link = rect(223, 52, 73, 14);
   assert!(changes[0].removed.contains(&link));
   assert!(changes[0].added.contains(&link));
+}
+
+#[test]
+fn tells_small_letters_apart() {
+  // Next to a day that changed: "Bili" became "Bill", at 12px, and
+  // "$1,268.00" became "$1,288.00", at 11px.
+  let changes = words("small-letters");
+  assert_eq!(changes.len(), 2);
+  assert_eq!(changes[0].removed[1], rect(289, 27, 16, 12));
+  assert_eq!(changes[0].added[1], rect(296, 27, 16, 12));
+  assert_eq!(changes[1].removed[1], rect(221, 105, 50, 10));
+  assert_eq!(changes[1].added[1], rect(228, 105, 49, 10));
+}
+
+#[test]
+fn an_underline_is_part_of_its_words() {
+  // "docs" became "guide", and the link after it lost its underline.
+  let changes = words("underline-removed");
+  assert_eq!(changes.len(), 1);
+  assert_eq!(changes[0].removed[1], rect(135, 28, 190, 11));
+  assert_eq!(changes[0].added[1], rect(140, 28, 190, 14));
+  // The same change next to a link that kept it.
+  let changes = words("underline-kept");
+  assert_eq!(changes.len(), 1);
+  assert_eq!(changes[0].removed, [rect(85, 28, 29, 11)]);
+  assert_eq!(changes[0].added, [rect(85, 28, 34, 14)]);
+}
+
+#[test]
+fn words_out_of_line_changed() {
+  // "$49 per seat" is two pixels lower than the text around it.
+  let changes = words("out-of-line");
+  assert_eq!(changes.len(), 1);
+  assert_eq!(changes[0].removed[1], rect(232, 28, 81, 14));
+  assert_eq!(changes[0].added[1], rect(254, 28, 82, 16));
+}
+
+#[test]
+fn columns_with_level_changes_are_texts_of_their_own() {
+  let changes = words("columns-level");
+  assert_eq!(changes.len(), 2);
+  for change in &changes {
+    assert_eq!((change.removed.len(), change.added.len()), (1, 1));
+  }
+}
+
+#[test]
+fn a_column_of_numbers_is_not_a_rule() {
+  // 40 numbers changed. A few are told as moved: another row had them.
+  let changes = words("tall-column");
+  let count = |side: fn(&WordChange) -> usize| changes.iter().map(side).sum::<usize>();
+  assert!(count(|change| change.removed.len()) >= 38);
+  assert!(count(|change| change.added.len()) >= 38);
+}
+
+#[test]
+fn a_cut_stays_within_the_image() {
+  // The last word of a line that ends where the image does.
+  let changes = words("edge");
+  assert_eq!(changes.len(), 1);
+  assert_eq!(changes[0].cut, [rect(299, 4, 1, 11)]);
 }
 
 #[test]

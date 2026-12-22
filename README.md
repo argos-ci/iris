@@ -238,17 +238,24 @@ words: [
 Nothing reads the text. What is left of the mask once movement is set aside is
 grouped into blocks; each is cut into lines and words at the gaps in its ink,
 and the words of the two images are matched in reading order. Two words are the
-same when one laid over the other covers it: browsers draw the same word at
-another fraction of a pixel where it lands, so a pixel may differ, but not the
-ink found over three in a row. A word of another colour or weight is another
-word. Icons are words too.
+same when moving the ink of one by less than a pixel gives the other: browsers
+draw a word at another fraction of a pixel where it lands. A word of another
+colour or weight is another word, and so is one that gains or loses its
+underline, or sits higher or lower on its line. Icons are words too.
 
 A block is left to the mask when its background is not one colour, or not the
 same in both images, when most of what differs is not on a line of text, or
 when no word changed. So is the rest of a page redrawn from top to bottom, past
-8 megapixels read. `removed` is in the pixels of the base image, `added` and
-`cut` in those of the head image; `hidden` is in those of the mask of
-`shift.alignment` when there is one, of `mask` otherwise.
+16 megapixels read around the changes or 250,000 pairs of words compared: an
+empty `words` does not say that no text changed.
+
+`removed` is in the pixels of the base image, `added` and `cut` in those of the
+head image; `hidden` is in those of the mask of `shift.alignment` when there is
+one, of `mask` otherwise.
+
+Text without spaces, as Chinese and Japanese are written, has no words to tell
+apart: whole stretches of it are marked around a change. In a column of numbers,
+one that another row had reads as text that moved.
 
 `cargo run --release -p iris --example words -- DIR` prints what it finds for
 pairs of `NAME.base.png` and `NAME.head.png` in `DIR`, and what it costs.
