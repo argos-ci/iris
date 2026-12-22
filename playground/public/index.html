@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>iris playground</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <nav>
+      <h1>iris playground</h1>
+      <h2>Experiments</h2>
+      <ul id="experiments"></ul>
+      <h2>Fixtures, words</h2>
+      <ul id="words"></ul>
+      <h2>Fixtures, pairs</h2>
+      <ul id="pairs"></ul>
+      <label id="drop">
+        <input type="file" id="files" multiple accept="image/*" />
+        Drop two images anywhere, or <u>choose them</u>. Base first, in the
+        order of their names.
+      </label>
+    </nav>
+
+    <main>
+      <header>
+        <h2 id="title"></h2>
+        <p id="note"></p>
+      </header>
+
+      <form id="options">
+        <fieldset>
+          <legend>Options</legend>
+          <label
+            ><input type="checkbox" name="fingerprint" checked />
+            fingerprint</label
+          >
+          <label><input type="checkbox" name="shifts" checked /> shifts</label>
+          <label
+            ><input type="checkbox" name="alignment" checked /> alignment</label
+          >
+          <label><input type="checkbox" name="words" checked /> words</label>
+          <label
+            >antialiasing
+            <select name="antialiasing">
+              <option>classic</option>
+              <option>subpixel</option>
+              <option value="false">off</option>
+            </select>
+          </label>
+          <label
+            >threshold
+            <input
+              type="range"
+              name="threshold"
+              min="0"
+              max="1"
+              step="0.05"
+              value="0.5"
+            />
+            <output id="sensitivity">0.5</output>
+          </label>
+          <button type="button" id="again">Compare again</button>
+        </fieldset>
+      </form>
+
+      <div id="view">
+        <div id="presets" role="group" aria-label="What to show">
+          <button data-preset="mask" title="Key 1">Mask</button>
+          <button data-preset="words" title="Key 2">Words</button>
+          <button data-preset="debug" title="Key 3">Debug</button>
+          <button data-preset="none" title="Key 4">Nothing</button>
+        </div>
+        <div id="layers"></div>
+        <label
+          >zoom
+          <select id="zoom">
+            <option value="fit">fit</option>
+            <option value="1">1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+          </select>
+        </label>
+      </div>
+
+      <p id="error" role="alert" hidden></p>
+
+      <section id="stage">
+        <figure>
+          <figcaption>Base</figcaption>
+          <div><canvas id="base"></canvas></div>
+        </figure>
+        <figure>
+          <figcaption>Head</figcaption>
+          <div><canvas id="head"></canvas></div>
+        </figure>
+      </section>
+
+      <section id="results">
+        <div>
+          <h3>Result</h3>
+          <dl id="facts"></dl>
+        </div>
+        <div>
+          <h3>
+            Cost
+            <button id="time" type="button">Time it</button>
+          </h3>
+          <p id="cost"></p>
+        </div>
+      </section>
+
+      <details id="editor" open>
+        <summary>Source</summary>
+        <p>
+          <code>{{before|after}}</code> is what differs between the two images.
+        </p>
+        <textarea id="source" spellcheck="false" aria-label="HTML"></textarea>
+        <form id="save">
+          <button type="button" id="new">New experiment</button>
+          <input
+            name="name"
+            placeholder="name-of-the-experiment"
+            pattern="[a-z0-9][a-z0-9\-]*"
+            required
+            aria-label="Name"
+          />
+          <button>Save</button>
+          <span id="saved" role="status"></span>
+        </form>
+      </details>
+
+      <details>
+        <summary>JSON</summary>
+        <pre id="json"></pre>
+      </details>
+    </main>
+  </body>
+</html>

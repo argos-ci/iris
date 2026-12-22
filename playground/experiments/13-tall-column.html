@@ -1,0 +1,16 @@
+<!--
+title: A tall column of numbers
+note: All 40 numbers changed. With the fonts of macOS, 36 are marked as
+  removed and 4 as added, for a block over twelve times taller than wide is
+  taken for a rule. With 30 rows, or on Linux, nearly all of them are marked.
+width: 300
+-->
+<div id="column" style="font-size: 13px; line-height: 22px"></div>
+<script>
+  const rows = 40;
+  document.querySelector("#column").innerHTML = Array.from(
+    { length: rows },
+    (_, row) =>
+      `<div>$${100 + (({{3|11}} * (row + 7) * 48271) % 899)}.00</div>`,
+  ).join("");
+</script>

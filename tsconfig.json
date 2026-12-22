@@ -5,8 +5,11 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["__test__", "scripts", "index.d.ts"]
+  "include": ["__test__", "playground", "scripts", "index.d.ts"]
 }
