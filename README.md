@@ -241,7 +241,9 @@ and the words of the two images are matched in reading order. Two words are the
 same when moving the ink of one by less than a pixel gives the other: browsers
 draw a word at another fraction of a pixel where it lands. A word of another
 colour or weight is another word, and so is one that gains or loses its
-underline, or sits higher or lower on its line. Icons are words too.
+underline, or sits higher or lower on its line. Icons are words too. A progress
+bar between two words is not, nor is text almost the colour of its background:
+`hidden` leaves them out, and the mask still shows them.
 
 A block is left to the mask when its background is not one colour, or not the
 same in both images, when most of what differs is not on a line of text, or

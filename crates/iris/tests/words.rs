@@ -161,6 +161,71 @@ fn an_underline_is_part_of_its_words() {
 }
 
 #[test]
+fn an_underline_changes_under_words_that_stayed() {
+  // "docs" lost its underline where it was, and "10" became "12".
+  let changes = words("underline-in-place");
+  assert_eq!(changes.len(), 1);
+  let marks = [rect(53, 20, 30, 14), rect(184, 20, 15, 14)];
+  assert_eq!(changes[0].removed, marks);
+  assert_eq!(changes[0].added, marks);
+}
+
+#[test]
+fn each_link_of_a_line_has_its_own_underline() {
+  // "Open" became "Reopen", and the red link after the blue one lost its
+  // underline: "contact us now", all of it.
+  let changes = words("underline-two-colors");
+  assert_eq!(changes.len(), 1);
+  assert_eq!(changes[0].removed[1..], [rect(113, 20, 94, 14)]);
+  assert_eq!(changes[0].added[1..], [rect(128, 20, 94, 14)]);
+}
+
+#[test]
+fn a_pale_underline_counts() {
+  // "docs" became "guide", and "contact us" lost its light grey underline.
+  let changes = words("underline-pale");
+  assert_eq!(changes.len(), 1);
+  assert_eq!(changes[0].removed[1..], [rect(127, 20, 64, 14)]);
+  assert_eq!(changes[0].added[1..], [rect(132, 20, 64, 14)]);
+}
+
+#[test]
+fn a_slight_change_of_colour_counts() {
+  // The link went from #2563eb to #1d4ed8 where it was.
+  let changes = words("recolor-slight");
+  let link = rect(39, 6, 115, 11);
+  assert_eq!(changes[0].removed, [link]);
+  assert_eq!(changes[0].added, [link]);
+}
+
+#[test]
+fn leaves_what_is_no_word_between_two_to_the_mask() {
+  // A progress bar, and text too light to be told from a border.
+  for (name, columns) in [("bar", 55..205), ("faint", 71..148)] {
+    let result = run(name);
+    let changes = result.words.unwrap();
+    assert!(!changes.is_empty(), "{name}");
+    let mask = result.mask.unwrap();
+    let differs = |x: u32| (0..mask.height()).any(|y| mask.is_set(x, y));
+    assert!(columns.clone().any(differs), "{name}");
+    let mut hidden = changes.iter().flat_map(|change| &change.hidden);
+    let clear = hidden.all(|line| line.x + line.width <= columns.start || line.x >= columns.end);
+    assert!(clear, "{name}");
+  }
+}
+
+#[test]
+fn reads_large_text_as_one() {
+  // On a phone, at three pixels for one, lines are far apart: "or" became
+  // "instead of the", and fourteen lines moved.
+  let changes = words("tall-text");
+  assert_eq!(changes.len(), 1);
+  assert_eq!(changes[0].hidden.len(), 14);
+  assert_eq!(changes[0].removed, [rect(475, 68, 43, 48)]);
+  assert_eq!(changes[0].added, [rect(477, 68, 301, 48)]);
+}
+
+#[test]
 fn words_out_of_line_changed() {
   // "$49 per seat" is two pixels lower than the text around it.
   let changes = words("out-of-line");

@@ -42,15 +42,18 @@ const CELL: usize = 8;
 const BLOCK_GAP: usize = 3;
 /// Widest gap between two lines of one text.
 const MAX_LINE_GAP: usize = 64;
-/// Tallest text made of several blocks. Past it they are a page, not a text,
-/// and are read one by one.
-const MAX_TEXT: usize = 800;
+/// Tallest text made of several blocks, in pixels and in times the height of
+/// one of them: the lines of large letters are blocks of their own. Past both,
+/// they are a page rather than a text, which is cut where its blocks are the
+/// furthest apart.
+const MAX_TEXT: (usize, usize) = (800, 32);
 /// Most pixels of the two images to read as text, all blocks together and with
 /// what is around them: what a page redrawn from top to bottom may cost. The
 /// mask shows the rest.
 const MAX_READ: usize = 16_000_000;
 /// How far around a block the words it cuts through are followed at first,
-/// across and down: this many times its height, within bounds.
+/// across and down: this many times its height, or that of the blocks a text
+/// is made of, within bounds.
 const MARGIN: (usize, usize) = (4, 1);
 const LEAST_MARGIN: (usize, usize) = (64, 24);
 /// How far they are when one of them goes on past that.
@@ -114,11 +117,19 @@ const UNDERLINE_THICK: f32 = 0.25;
 /// Where a line is struck through rather than underlined, above that share
 /// of its height.
 const STRUCK: f32 = 0.75;
-/// Share of its solid ink an underline may differ by.
-const SAME_UNDERLINE: f32 = 0.2;
+/// Share of its own ink an underline may differ by, and levels of a channel it
+/// takes at least: a pale one is an underline too.
+const SAME_UNDERLINE: (f32, f32) = (0.2, 4.0);
 /// Share of its ink a word may gain or lose, rendered anew: more is another
 /// colour, or another weight.
 const SAME_INK: f32 = 0.1;
+/// The same for a word drawn at the same fraction of a pixel, and how far its
+/// pixels may be from those of the other once of one colour, as a share of its
+/// solid ink, for that to be so.
+const SAME_COLOR: f32 = 0.03;
+const SAME_SHAPE: f32 = 0.18;
+/// Columns around a word that rendering it anew may reach.
+const FRINGE: usize = 2;
 /// Most pairs of words to compare, all blocks together.
 const MAX_PAIRS: usize = 250_000;
 /// Share of the differing pixels of a block that words may leave out: past
@@ -129,7 +140,8 @@ const UNEXPLAINED: f64 = 0.5;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WordChange {
   /// Where the mask marks this text, line by line: leave these areas out of
-  /// it and mark the words instead. In the mask of the alignment when there
+  /// it and mark the words instead. A line is in several where something that
+  /// is no word differs between two of them, which the mask is left to show. In the mask of the alignment when there
   /// is one, in the comparison's otherwise. No two of them overlap, in this
   /// change or between changes.
   pub hidden: Vec<Rect>,
@@ -282,6 +294,32 @@ impl Page<'_> {
       })
   }
 
+  /// Cut out of `lines` what differs between their words without being one of
+  /// them, in `read`: a bar, letters too faint to be told from a border. The
+  /// mask is all there is to show it.
+  fn without_unread(&self, lines: &[Area], read: &[Area]) -> Vec<Area> {
+    let mut left = Vec::with_capacity(lines.len());
+    for line in lines {
+      let mut words: Vec<&Area> = read.iter().filter(|word| word.overlaps(line)).collect();
+      words.sort_unstable_by_key(|word| word.x0);
+      let (mut x0, mut end) = (line.x0, line.x0);
+      for word in words {
+        if word.x0 > end && (line.y0..line.y1).any(|y| self.count(y, end, word.x0) > 0) {
+          left.push(Area {
+            x0,
+            x1: end,
+            ..*line
+          });
+          x0 = word.x0;
+        }
+        end = end.max(word.x1).min(line.x1);
+      }
+      left.push(Area { x0, ..*line });
+    }
+    left.retain(|line| line.x0 < line.x1);
+    left
+  }
+
   /// Group what differs into blocks: cells of the mask no further apart
   /// than the lines of a text are.
   fn blocks(&self, base: View, head: View) -> Vec<Area> {
@@ -380,6 +418,30 @@ fn paragraphs(
     }
   }
   paragraphs
+}
+
+/// Cut the blocks of one text where they are the furthest apart, until none is
+/// taller than a text is.
+fn cut_tall(blocks: Vec<Area>) -> Vec<Vec<Area>> {
+  let (top, bottom) = blocks.iter().fold((usize::MAX, 0), |(top, bottom), block| {
+    (top.min(block.y0), bottom.max(block.y1))
+  });
+  let most = MAX_TEXT
+    .0
+    .max(MAX_TEXT.1 * usual_height(&blocks).min(MAX_LINE_GAP));
+  if blocks.len() == 1 || bottom - top <= most {
+    return vec![blocks];
+  }
+  // Blocks are top to bottom. Between gaps alike, near the middle.
+  let mut end = blocks[0].y1;
+  let mut widest = (0, 0, 0);
+  for (index, block) in blocks.iter().enumerate().skip(1) {
+    let gap = block.y0.saturating_sub(end);
+    widest = widest.max((gap, index.min(blocks.len() - index), index));
+    end = end.max(block.y1);
+  }
+  let (above, below) = blocks.split_at(widest.2);
+  [cut_tall(above.to_vec()), cut_tall(below.to_vec())].concat()
 }
 
 /// Mark the cells where row `y` of `view` is not plain.
@@ -740,7 +802,7 @@ impl<'a> Ink<'a> {
     let (y0, y1) = line;
     let height = (y1 - y0) as f32;
     let share = |share: f32| (share * height).ceil() as usize;
-    let bottom = (y1 + share(UNDERLINE_BELOW).max(3)).min(below);
+    let bottom = Self::under(line).min(below);
     let (piece, near) = (share(UNDERLINE_PIECE.1), share(0.5));
     // Rows that hold one, and its pieces.
     let mut rows: Vec<(usize, Vec<Run>)> = Vec::new();
@@ -748,14 +810,17 @@ impl<'a> Ink<'a> {
     for y in y0..bottom {
       let long = share(if y < y1 { UNDERLINE.0 } else { UNDERLINE.1 });
       let runs = Self::at_row(&self.runs, y);
-      let Some(color) = runs
+      // Each link of a line may have a colour of its own.
+      let mut colors: Vec<u32> = runs
         .iter()
         .filter(|run| run.x1 - run.x0 >= long)
         .map(|run| run.color)
-        .next()
-      else {
+        .collect();
+      colors.sort_unstable();
+      colors.dedup();
+      if colors.is_empty() {
         continue;
-      };
+      }
       // Browsers cut an underline around the letters that go through it. A
       // link in several parts has other colours where they meet.
       let joined = |a: &Run, b: &Run| (a.x1..b.x0).all(|x| self.at(x, y));
@@ -763,27 +828,32 @@ impl<'a> Ink<'a> {
         (y - y0) as f32 >= STRUCK * height && b.x0 - a.x1 <= share(UNDERLINE_SKIP)
       };
       let mut spans: Vec<Vec<Run>> = Vec::new();
-      for &run in runs {
-        if run.color != color || run.x1 - run.x0 < piece {
-          continue;
-        }
-        match spans.last_mut() {
-          Some(span) if skipped(&span[span.len() - 1], &run) => span.push(run),
-          Some(span) if joined(&span[span.len() - 1], &run) => span.push(run),
-          _ => spans.push(vec![run]),
+      for color in colors {
+        let first = spans.len();
+        for &run in runs {
+          if run.color != color || run.x1 - run.x0 < piece {
+            continue;
+          }
+          match spans[first..].last_mut() {
+            Some(span) if skipped(&span[span.len() - 1], &run) => span.push(run),
+            Some(span) if joined(&span[span.len() - 1], &run) => span.push(run),
+            _ => spans.push(vec![run]),
+          }
         }
       }
       let letters = letters.get_or_insert_with(|| self.line(y0, y1).letters);
       let mut pieces = Vec::new();
       for span in spans {
         let (x0, x1) = (span[0].x0, span[span.len() - 1].x1);
+        // Or within a letter that goes through it.
+        let through = |letters: &Letters, x: usize| {
+          (y - y0) as f32 >= STRUCK * height && letters.x0 < x && x < letters.x1
+        };
+        let starts = |letters: &Letters| letters.x0.abs_diff(x0) <= near || through(letters, x0);
+        let ends = |letters: &Letters| letters.x1.abs_diff(x1) <= near || through(letters, x1);
         if span.iter().any(|run| run.x1 - run.x0 >= long)
-          && letters
-            .iter()
-            .any(|letters| letters.x0.abs_diff(x0) <= near)
-          && letters
-            .iter()
-            .any(|letters| letters.x1.abs_diff(x1) <= near)
+          && letters.iter().any(starts)
+          && letters.iter().any(ends)
         {
           // With the pixel its ends share with the background.
           for (index, run) in span.iter().enumerate() {
@@ -831,11 +901,17 @@ impl<'a> Ink<'a> {
     }
   }
 
+  /// Where the rows the underline of a line may be on end.
+  fn under(line: (usize, usize)) -> usize {
+    let height = (line.1 - line.0) as f32;
+    line.1 + ((UNDERLINE_BELOW * height).ceil() as usize).max(3)
+  }
+
   /// Ink of what strikes a word through, then of what underlines it, for one
   /// of its columns.
   fn underline_of(&self, word: &Area, line: (usize, usize)) -> [[f32; 3]; 2] {
     let height = (line.1 - line.0) as f32;
-    let bottom = line.1 + ((UNDERLINE_BELOW * height).ceil() as usize).max(3);
+    let bottom = Self::under(line);
     let mut ink = [[0.0; 3]; 2];
     for run in &self.underlines {
       let columns = run.x1.min(word.x1).saturating_sub(run.x0.max(word.x0));
@@ -997,6 +1073,13 @@ impl Plane {
     Self { sums, stride }
   }
 
+  /// Ink of a pixel of the word, 0 around it.
+  fn at(&self, x: isize, y: isize) -> i16 {
+    let column = usize::try_from(x + PAD as isize).ok();
+    let pair = column.and_then(|x| self.row(y)?.get(x..x + 2));
+    pair.map_or(0, |pair| pair[1].wrapping_sub(pair[0]))
+  }
+
   fn row(&self, y: isize) -> Option<&[i16]> {
     let start = usize::try_from(y).ok()? * self.stride;
     self.sums.get(start..start + self.stride)
@@ -1137,14 +1220,56 @@ impl Word {
 
   /// Whether both are underlined, or struck through, the same way.
   fn same_underline(&self, other: &Word) -> bool {
-    let most = SAME_UNDERLINE * self.solid.max(other.solid) as f32;
-    let (a, b) = (self.underline.iter(), other.underline.iter());
-    let mut channels = a.flatten().zip(b.flatten());
-    channels.all(|(a, b)| (a - b).abs() <= most)
+    let mut kinds = self.underline.iter().zip(&other.underline);
+    kinds.all(|(a, b)| {
+      let ink = a
+        .iter()
+        .chain(b)
+        .fold(0.0, |most: f32, ink| most.max(ink.abs()));
+      let most = (SAME_UNDERLINE.0 * ink).max(SAME_UNDERLINE.1);
+      a.iter().zip(b).all(|(a, b)| (a - b).abs() <= most)
+    })
+  }
+
+  /// Whether both are drawn at the same fraction of a pixel, the other `down`
+  /// rows further down its box, whatever their colours: each pixel then has
+  /// the same share of the ink of its word. A column at the edge of one may be
+  /// too faint to be in the box of the other.
+  fn same_shape(&self, other: &Word, down: isize) -> bool {
+    let most = SAME_SHAPE * self.solid.max(other.solid) as f32;
+    let ((width, height), (other_width, other_height)) = (self.size(), other.size());
+    let right = other_width as isize - width as isize;
+    let shares = |plane: usize, right: isize| {
+      let (a, b) = (&self.planes[plane], &other.planes[plane]);
+      let (from, to) = (self.total[plane % 3], other.total[plane % 3]);
+      let ratio = if from == 0 {
+        1.0
+      } else {
+        to as f32 / from as f32
+      };
+      (down.min(0)..height.max(other_height) as isize).all(|y| {
+        (right.min(0)..width.max(other_width) as isize).all(|x| {
+          let ink = |plane: &Option<Plane>, x: isize, y: isize| {
+            plane
+              .as_ref()
+              .map_or(0.0, |plane| f32::from(plane.at(x, y)))
+          };
+          (ink(a, x, y) * ratio - ink(b, x + right, y + down)).abs() <= most
+        })
+      })
+    };
+    let fits = |right: isize| (0..self.planes.len()).all(|plane| shares(plane, right));
+    fits(0) || right != 0 && fits(right)
   }
 
   fn same(&self, other: &Word) -> bool {
-    self.fading(other) <= SAME_INK && self.same_underline(other) && self.covers(other).is_some()
+    let fading = self.fading(other);
+    if fading > SAME_INK || !self.same_underline(other) {
+      return false;
+    }
+    // Drawn alike, less ink is another colour.
+    let down = self.covers(other);
+    down.is_some_and(|down| fading <= SAME_COLOR || !self.same_shape(other, down))
   }
 }
 
@@ -1293,12 +1418,19 @@ struct Left {
   pairs: usize,
 }
 
-/// Read one block as text, when it is.
+/// The height of the middle one of `blocks`.
+fn usual_height(blocks: &[Area]) -> usize {
+  let mut heights: Vec<usize> = blocks.iter().map(|block| block.y1 - block.y0).collect();
+  heights.sort_unstable();
+  heights[heights.len() / 2]
+}
+
+/// Read one block as text, when it is. It is made of blocks `height` tall.
 fn read_block(
   page: &Page,
   base: View,
   head: View,
-  block: Area,
+  (block, height): (Area, usize),
   moved: &Moved,
   left: &mut Left,
 ) -> Option<WordChange> {
@@ -1356,7 +1488,6 @@ fn read_block(
       base_ink.is_cut(&base_lines, &base_places) || head_ink.is_cut(&head_lines, &head_places);
     Some((is_cut, base_ink, head_ink, base_places, head_places))
   };
-  let height = block.y1 - block.y0;
   let margin = |times: usize, least: usize, most: usize| (times * height).max(least).min(most);
   let mut found = read((
     margin(MARGIN.0, LEAST_MARGIN.0, MOST_MARGIN.0 / 2),
@@ -1367,9 +1498,11 @@ fn read_block(
   }
   let (_, base_ink, head_ink, mut base_places, mut head_places) = found;
   let width = page.mask.width() as usize;
-  let mut lines = marked(&base_places, &page.base, block, width);
-  lines.extend(marked(&head_places, &page.head, block, width));
-  let lines = merge_overlapping(lines);
+  let (mut lines, mut read) = marked(&base_ink, &base_places, &page.base, block, width);
+  let (head_lines, head_read) = marked(&head_ink, &head_places, &page.head, block, width);
+  lines.extend(head_lines);
+  read.extend(head_read);
+  let lines = page.without_unread(&merge_overlapping(lines), &read);
   if !explains(page, block, &lines) {
     return None;
   }
@@ -1397,7 +1530,19 @@ fn read_block(
   // A word whose pixels are all where they were has not changed, whatever
   // it was matched with.
   let differs = |word: &Place, rows: &Rows| {
+    let (x0, x1) = (word.area.x0, word.area.x1);
+    // Its underline is under it, in one image or in both.
+    let under = word.area.y1..Ink::under(word.line);
+    let underline_differs = |y: usize| {
+      let rows = [(&base_ink, &page.base), (&head_ink, &page.head)];
+      rows.into_iter().any(|(ink, rows)| {
+        let runs = rows.0[y].map_or(&[][..], |y| ink.underlines_at(y));
+        let mut runs = runs.iter();
+        runs.any(|run| page.count(y, run.x0.max(x0), run.x1.min(x1)) > 0)
+      })
+    };
     (block.y0..block.y1).any(|y| match rows.0[y] {
+      Some(source) if under.contains(&source) => underline_differs(y),
       Some(source) if (word.area.y0..word.area.y1).contains(&source) => {
         let alone = page.base.0[y].is_none() || page.head.0[y].is_none();
         alone || page.count(y, word.area.x0, word.area.x1) > 0
@@ -1504,8 +1649,14 @@ fn cuts(
 }
 
 /// The rows and columns of the mask the words of an image are on, line by
-/// line.
-fn marked(words: &[Place], rows: &Rows, block: Area, width: usize) -> Vec<Area> {
+/// line, then those of each word and underline on them.
+fn marked(
+  ink: &Ink,
+  words: &[Place],
+  rows: &Rows,
+  block: Area,
+  width: usize,
+) -> (Vec<Area>, Vec<Area>) {
   let mut lines: Vec<Area> = Vec::new();
   for word in words {
     let (y0, y1) = word.line;
@@ -1518,7 +1669,8 @@ fn marked(words: &[Place], rows: &Rows, block: Area, width: usize) -> Vec<Area> 
       }),
     }
   }
-  lines
+  let mut read = Vec::new();
+  let lines = lines
     .into_iter()
     .filter_map(|line| {
       let inside = |y: &usize| rows.0[*y].is_some_and(|y| (line.y0..line.y1).contains(&y));
@@ -1529,14 +1681,31 @@ fn marked(words: &[Place], rows: &Rows, block: Area, width: usize) -> Vec<Area> 
       let end = (y0..end).find(past).unwrap_or(end);
       let y1 = (y0..end).rfind(inside)? + 1;
       // With the pixel around a letter that rendering it anew may reach.
+      let (y0, y1) = (y0.saturating_sub(1), (y1 + 1).min(rows.0.len()));
+      let mut keep = |x0: usize, x1: usize| {
+        read.push(Area {
+          x0: x0.saturating_sub(FRINGE),
+          x1: x1 + FRINGE,
+          y0,
+          y1,
+        });
+      };
+      for word in words.iter().filter(|word| word.line == (line.y0, line.y1)) {
+        keep(word.area.x0, word.area.x1);
+      }
+      let under = line.y0..Ink::under((line.y0, line.y1));
+      for run in ink.underlines.iter().filter(|run| under.contains(&run.y)) {
+        keep(run.x0, run.x1);
+      }
       Some(Area {
         x0: line.x0.saturating_sub(1),
         x1: (line.x1 + 1).min(width),
-        y0: y0.saturating_sub(1),
-        y1: (y1 + 1).min(rows.0.len()),
+        y0,
+        y1,
       })
     })
-    .collect()
+    .collect();
+  (lines, read)
 }
 
 /// Where what moved is, in each image.
@@ -1597,7 +1766,7 @@ pub(crate) fn detect(input: &Input, report: Option<&ShiftReport>) -> Vec<WordCha
     pixels: MAX_READ,
     pairs: MAX_PAIRS,
   };
-  let mut read = |block: Area| {
+  let mut read = |block: Area, usual: usize| {
     let (width, height) = (block.x1 - block.x0, block.y1 - block.y0);
     // Taller than a line and that slender, it is a rule. A column of numbers
     // may be too, but has rows between them.
@@ -1605,23 +1774,33 @@ pub(crate) fn detect(input: &Input, report: Option<&ShiftReport>) -> Vec<WordCha
     {
       return None;
     }
-    read_block(&page, input.base, input.head, block, &moved, &mut left)
+    read_block(
+      &page,
+      input.base,
+      input.head,
+      (block, usual),
+      &moved,
+      &mut left,
+    )
   };
   let is_one_line = |block: &Area| page.is_solid(input.base, input.head, block);
   let is_gutter = |a: &Area, b: &Area| page.is_gutter(input.base, input.head, a, b);
   let changes: Vec<WordChange> = paragraphs(blocks, is_one_line, is_gutter)
     .into_iter()
+    .flat_map(cut_tall)
     .flat_map(|paragraph| {
       let whole = paragraph
         .iter()
         .copied()
         .reduce(|a, b| a.union(&b))
-        .filter(|whole| paragraph.len() == 1 || whole.y1 - whole.y0 <= MAX_TEXT)
-        .and_then(&mut read);
+        .and_then(|whole| read(whole, usual_height(&paragraph)));
       match whole {
         Some(change) => vec![change],
         // Not one text, but some of it may be.
-        None if paragraph.len() > 1 => paragraph.into_iter().filter_map(&mut read).collect(),
+        None if paragraph.len() > 1 => paragraph
+          .into_iter()
+          .filter_map(|block| read(block, block.y1 - block.y0))
+          .collect(),
         None => Vec::new(),
       }
     })
@@ -1710,6 +1889,26 @@ mod tests {
         [vec![a], vec![b]]
       );
     }
+  }
+
+  #[test]
+  fn cuts_a_page_where_its_blocks_are_far_apart() {
+    let lines = |from: usize, count: usize| -> Vec<Area> {
+      let line = |index| area(0, 200, from + index * 40, from + index * 40 + 16);
+      (0..count).map(line).collect()
+    };
+    let text = lines(0, 20);
+    assert_eq!(cut_tall(text.clone()), std::slice::from_ref(&text));
+    // A wider gap after the fifth line.
+    let (above, below) = (lines(0, 5), lines(220, 19));
+    let page = [above.clone(), below.clone()].concat();
+    assert_eq!(cut_tall(page), [above, below]);
+    // The same gap everywhere: in two.
+    let halves = cut_tall(lines(0, 30));
+    assert_eq!(halves, [lines(0, 15), lines(600, 15)]);
+    // Large letters make a taller text.
+    let large: Vec<Area> = (0..18).map(|y| area(0, 900, y * 80, y * 80 + 48)).collect();
+    assert_eq!(cut_tall(large.clone()), [large]);
   }
 
   fn line(gaps: &[usize]) -> Line {

@@ -270,8 +270,10 @@ pub struct JsShift {
 #[napi(object, js_name = "WordChange")]
 pub struct JsWordChange {
   /// Where the mask marks this text, line by line: leave these areas out of
-  /// it and mark the words instead. In the mask of `shift.alignment` when
-  /// there is one, in the diff's own otherwise. They never overlap.
+  /// it and mark the words instead. A line is in several where something
+  /// that is no word differs between two of them. In the mask of
+  /// `shift.alignment` when there is one, in the diff's own otherwise. They
+  /// never overlap.
   pub hidden: Vec<JsRect>,
   /// Words of the base image the head image no longer has. Words in a row
   /// are one rectangle.
