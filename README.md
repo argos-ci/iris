@@ -404,7 +404,11 @@ pnpm install
 pnpm build      # the native addon, release profile
 pnpm test       # Rust tests, then the Node.js tests
 pnpm bench
+pnpm playground # see what the library makes of a change
 ```
+
+The [playground](playground/README.md) compares pages you edit in the browser,
+and shows what each option finds and costs.
 
 `pnpm test:rust` points `ODIFF_BIN` at the binary `odiff-bin` ships and runs
 it on every fixture — PNG, JPEG and WebP — and on generated images, at six
