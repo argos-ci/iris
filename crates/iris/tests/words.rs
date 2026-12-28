@@ -244,6 +244,23 @@ fn columns_with_level_changes_are_texts_of_their_own() {
 }
 
 #[test]
+fn cards_side_by_side_are_texts_of_their_own() {
+  // One came first and pushed each of the others to the next place, too close
+  // for a gutter between the two columns.
+  let changes = words("cards");
+  assert_eq!(changes.len(), 2);
+  for (change, x) in changes.iter().zip([33, 285]) {
+    // A title, three lines and a day, in each of two cards.
+    assert_eq!((change.removed.len(), change.added.len()), (10, 10));
+    let marks = change.removed.iter().chain(&change.added);
+    for mark in marks {
+      assert!(mark.x + 1 >= x && mark.x + mark.width < x + 210, "{mark:?}");
+    }
+    assert_eq!(change.cut, []);
+  }
+}
+
+#[test]
 fn a_column_of_numbers_is_not_a_rule() {
   // 40 numbers changed. A few are told as moved: another row had them.
   let changes = words("tall-column");

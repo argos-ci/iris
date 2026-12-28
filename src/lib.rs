@@ -281,7 +281,8 @@ pub struct JsWordChange {
   /// Words of the head image the base image did not have.
   pub added: Vec<JsRect>,
   /// Where `removed` words were in the head image, when none took their
-  /// place: the space between the words now on either side.
+  /// place: the space between the words now on either side, or the end of the
+  /// first of them when they are columns apart.
   pub cut: Vec<JsRect>,
 }
 

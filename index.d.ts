@@ -261,7 +261,8 @@ export interface WordChange {
   added: Array<Rect>
   /**
    * Where `removed` words were in the head image, when none took their
-   * place: the space between the words now on either side.
+   * place: the space between the words now on either side, or the end of the
+   * first of them when they are columns apart.
    */
   cut: Array<Rect>
 }

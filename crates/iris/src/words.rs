@@ -151,7 +151,8 @@ pub struct WordChange {
   pub added: Vec<Rect>,
   /// Where `removed` words were in the head image, when none took their
   /// place: the space between the words now on either side of it, or the one
-  /// next to the only of them on its line.
+  /// next to the first of them when they are columns apart, or to the only of
+  /// them on its line.
   pub cut: Vec<Rect>,
 }
 
@@ -294,6 +295,57 @@ impl Page<'_> {
       })
   }
 
+  /// Whether one of two blocks is in a box the other is out of: the side of a
+  /// card, or where its background ends, runs down between them. Two cards
+  /// may be too close for a gutter, with their borders across what there is.
+  fn is_boxed(&self, base: View, head: View, a: &Area, b: &Area) -> bool {
+    let x0 = a.x1.min(b.x1).saturating_sub(CELL);
+    let x1 = (a.x0.max(b.x0) + CELL).min(self.mask.width() as usize);
+    if x1 < x0 + 2 * CELL {
+      return false;
+    }
+    let most = max_delta(0.02);
+    let has_side = |block: &Area| {
+      // Blocks are made of cells, and a rounded corner may start right under
+      // the last line.
+      let differs = |y: &usize| match (self.base.0[*y], self.head.0[*y]) {
+        (Some(_), Some(_)) => self.count(*y, block.x0, block.x1) > 0,
+        _ => true,
+      };
+      let mut rows = block.y0..block.y1;
+      let Some(first) = rows.find(differs) else {
+        return false;
+      };
+      let last = rows.rfind(differs).unwrap_or(first);
+      // No letter is as tall as several lines, but one may be taller than
+      // what differs on its own.
+      let height = last + 1 - first;
+      let one_line = self.is_solid(base, head, block);
+      let least = RULE_HEIGHT.max(if one_line { 2 * height } else { height });
+      let middle = (first + last) / 2;
+      [(base, &self.base), (head, &self.head)]
+        .into_iter()
+        .all(|(view, sources)| {
+          let pixels = |y: usize| Some(view.row(sources.0[y]?, x0, x1 - 1).pixels);
+          let Some(colors) = pixels(middle) else {
+            return false;
+          };
+          (1..colors.len()).any(|x| {
+            let side = &colors[x - 1..=x];
+            let goes_on = |y: &usize| pixels(*y).is_none_or(|row| row[x - 1..=x] == *side);
+            if within(side[0], side[1], most) {
+              return false;
+            }
+            let above = (0..middle).rev().take_while(goes_on).take(least).count();
+            let below = (middle..sources.0.len()).take_while(goes_on);
+            let below = below.take(least).count();
+            middle - above <= first && middle + below > last && above + below >= least
+          })
+        })
+    };
+    has_side(a) || has_side(b)
+  }
+
   /// Cut out of `lines` what differs between their words without being one of
   /// them, in `read`: a bar, letters too faint to be told from a border. The
   /// mask is all there is to show it.
@@ -376,11 +428,12 @@ impl Page<'_> {
 /// Group blocks one above the other that may be lines of one text: the larger
 /// its letters, the further apart its lines. Those side by side are one text
 /// when each is one line, as the items of a menu are: with more of them, they
-/// are columns, and so are those with a gutter between them.
+/// are columns, and so are those with a gutter or the side of a box between
+/// them.
 fn paragraphs(
   blocks: Vec<Area>,
   is_one_line: impl Fn(&Area) -> bool,
-  is_gutter: impl Fn(&Area, &Area) -> bool,
+  is_apart: impl Fn(&Area, &Area) -> bool,
 ) -> Vec<Vec<Area>> {
   let height = |area: &Area| area.y1 - area.y0;
   let follows = |above: &Area, below: &Area| {
@@ -394,7 +447,7 @@ fn paragraphs(
     }
     let under = below.y0 + CELL >= above.y1 && below.y0.saturating_sub(above.y1) <= most;
     let beside = (above.y0, above.y1) == (below.y0, below.y1) && height(above) <= MAX_LINE_GAP;
-    under && !is_gutter(above, below) || beside && is_one_line(above) && is_one_line(below)
+    under && !is_apart(above, below) || beside && is_one_line(above) && is_one_line(below)
   };
   let mut paragraphs: Vec<Vec<Area>> = Vec::new();
   // Those the next block may still follow, blocks being top to bottom: where
@@ -1622,9 +1675,13 @@ fn cuts(
     let before = before.map(|index| &head[index]);
     let after = head.get(position);
     let space = |line: (usize, usize)| (line.1 - line.0) / 4;
+    // Wider than a gutter, it is no space between two words.
+    let widest = |line: (usize, usize)| GUTTER.max(line.1 - line.0);
     let area = match (before, after) {
       (Some(before), Some(after))
-        if before.line == after.line && before.area.x1 < after.area.x0 =>
+        if before.line == after.line
+          && before.area.x1 < after.area.x0
+          && after.area.x0 - before.area.x1 <= widest(before.line) =>
       {
         (before.area.x1, after.area.x0, before.line)
       }
@@ -1784,8 +1841,10 @@ pub(crate) fn detect(input: &Input, report: Option<&ShiftReport>) -> Vec<WordCha
     )
   };
   let is_one_line = |block: &Area| page.is_solid(input.base, input.head, block);
-  let is_gutter = |a: &Area, b: &Area| page.is_gutter(input.base, input.head, a, b);
-  let changes: Vec<WordChange> = paragraphs(blocks, is_one_line, is_gutter)
+  let is_apart = |a: &Area, b: &Area| {
+    page.is_gutter(input.base, input.head, a, b) || page.is_boxed(input.base, input.head, a, b)
+  };
+  let changes: Vec<WordChange> = paragraphs(blocks, is_one_line, is_apart)
     .into_iter()
     .flat_map(cut_tall)
     .flat_map(|paragraph| {
@@ -2006,6 +2065,10 @@ mod tests {
     let word_at_start = [word(0, (0, 16))];
     let edge = cuts([0].into_iter(), &[], &word_at_start, 100);
     assert_eq!(edge, [area(0, 1, 0, 16).rect()]);
+    // Between two columns, next to the first rather than across.
+    let columns = [word(10, (0, 16)), word(80, (0, 16))];
+    let apart = cuts([1].into_iter(), &[], &columns, 100);
+    assert_eq!(apart, [area(30, 34, 0, 16).rect()]);
     // Replaced: the new word says it.
     assert_eq!(found(&[1, 2], &[1]), []);
     assert_eq!(cuts([0].into_iter(), &[], &[], 100), []);
