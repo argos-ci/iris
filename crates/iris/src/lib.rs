@@ -31,6 +31,7 @@ mod options;
 mod shift;
 mod subpixel;
 mod view;
+mod words;
 
 use std::path::Path;
 
@@ -42,6 +43,7 @@ pub use image::{Image, JpegDct};
 pub use mask::{Mask, Rect};
 pub use options::{Antialiasing, Options, Tier, MAX_TIERS};
 pub use shift::{ShiftReport, ShiftSegment};
+pub use words::WordChange;
 
 /// Run two jobs at once, the second on the calling thread.
 fn join<A: Send, B: Send>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B) -> (A, B) {

@@ -358,6 +358,23 @@ describe("diff", () => {
       diff(base, base, { tiers: [{ threshold: 2 }] }),
     ).rejects.toThrow(/invalid options/);
   });
+
+  test("tells which words of a text changed", async () => {
+    const base = join(fixtures, "words", "paragraph.base.png");
+    const head = join(fixtures, "words", "paragraph.head.png");
+    expect((await diff(base, head)).words).toBeUndefined();
+
+    const { words } = await diff(base, head, { words: true });
+    expect(words).toHaveLength(1);
+    expect(words![0]).toMatchObject({
+      removed: [{ x: 141, y: 70, width: 211, height: 14 }],
+      added: [{ x: 141, y: 70, width: 130, height: 14 }],
+    });
+    expect(words![0]!.hidden).toHaveLength(2);
+
+    const same = await diff(base, base, { words: true });
+    expect(same.words).toBeUndefined();
+  });
 });
 
 describe("fingerprintDiff", () => {

@@ -81,6 +81,9 @@ pub struct Options {
   /// they are paired. Off by default: it costs a second scan of the rows
   /// that moved.
   pub alignment: bool,
+  /// Tell which words of a text changed, in the blocks of the diff that are
+  /// text. Off by default.
+  pub words: bool,
   /// Refuse canvases larger than this many pixels, before decoding anything.
   /// A comparison holds both images, four bytes a pixel each, and a quarter
   /// of a byte per pixel of the canvas besides.
@@ -119,6 +122,7 @@ impl Options {
       shifts: true,
       min_shift_rows: 4,
       alignment: false,
+      words: false,
       max_pixels: None,
       threads: 0,
     }
