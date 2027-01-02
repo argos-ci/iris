@@ -1,0 +1,16 @@
+<!--
+title: A tall column of numbers
+note: All 40 numbers changed, and 38 are marked. $744 and $659 were in other rows
+  before, so they read as text that moved: lining them up is what leaves the
+  blanks.
+width: 300
+-->
+<div id="column" style="font-size: 13px; line-height: 22px"></div>
+<script>
+  const rows = 40;
+  document.querySelector("#column").innerHTML = Array.from(
+    { length: rows },
+    (_, row) =>
+      `<div>$${100 + (({{3|11}} * (row + 7) * 48271) % 899)}.00</div>`,
+  ).join("");
+</script>

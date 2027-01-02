@@ -4,3 +4,4 @@ fixtures
 index.js
 index.d.ts
 pnpm-lock.yaml
+playground/experiments
