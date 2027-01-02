@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="120" height="120" alt="The iris logo: an eye whose iris is a camera aperture" />
+
 # @argos-ci/iris
 
 Screenshot comparison in a single pass, written in Rust, for Node.js.

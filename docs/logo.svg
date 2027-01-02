@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-88 -88 176 176" width="176" height="176" role="img" aria-label="iris">
+  <defs>
+    <path id="blade" d="M0 -84A84 84 0 0 1 42 -72.7L31 -11.3 21.2 -25.3Z" />
+  </defs>
+  <circle r="86" fill="#2a2380" stroke="#8b76f5" stroke-width="2" />
+  <g stroke="#1b1a52" stroke-width="1.5" stroke-linejoin="round">
+    <use href="#blade" fill="#5b46d6" />
+    <use href="#blade" fill="#7b63ee" transform="rotate(30)" />
+    <use href="#blade" fill="#a594ff" transform="rotate(60)" />
+    <use href="#blade" fill="#6a53e2" transform="rotate(90)" />
+    <use href="#blade" fill="#5b46d6" transform="rotate(120)" />
+    <use href="#blade" fill="#7b63ee" transform="rotate(150)" />
+    <use href="#blade" fill="#a594ff" transform="rotate(180)" />
+    <use href="#blade" fill="#6a53e2" transform="rotate(210)" />
+    <use href="#blade" fill="#5b46d6" transform="rotate(240)" />
+    <use href="#blade" fill="#7b63ee" transform="rotate(270)" />
+    <use href="#blade" fill="#a594ff" transform="rotate(300)" />
+    <use href="#blade" fill="#6a53e2" transform="rotate(330)" />
+  </g>
+  <circle r="31" fill="#070927" stroke="#8b76f5" stroke-width="2.5" />
+  <circle cx="-11" cy="-13" r="5" fill="#fffdf9" />
+</svg>
